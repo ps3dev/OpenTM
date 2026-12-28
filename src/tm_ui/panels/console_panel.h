@@ -4,6 +4,7 @@
 
 #include <QDateTime>
 #include <QHash>
+#include <QSet>
 #include <QVector>
 #include <QWidget>
 #include <QString>
@@ -59,6 +60,7 @@ private:
 
     void add_view(int channel_index);
     void drop_views();
+    QString with_plain_line_ends(std::uint8_t stream, const QString& text);
     void append_to(int channel_index, const QString& text, const QDateTime& when);
     void install_context_menu(QPlainTextEdit* view);
     QPlainTextEdit* current_view() const;
@@ -71,6 +73,7 @@ private:
     // stream number -> indices into channels_/views_. 
     // Rebuilt once per set_channels() so the hot path is a hash lookup, not a scan
     QHash<std::uint8_t, QVector<int>> routes_;
+    QSet<std::uint8_t> after_cr_;          // streams whose last character was a "\r"
 };
 
 } // namespace opentm::tm_ui

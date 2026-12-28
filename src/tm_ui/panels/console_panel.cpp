@@ -22,6 +22,7 @@
 #include <QSignalBlocker>
 #include <QStringLiteral>
 #include <QTabWidget>
+#include <QTextBlock>
 #include <QTextCharFormat>
 #include <QTextCursor>
 #include <QTextEdit>
@@ -189,10 +190,28 @@ void console_panel::append_stream(std::uint8_t stream, const QString& text) {
 void console_panel::append_stream_at(std::uint8_t stream, const QString& text, const QDateTime& when) {
     const auto it = routes_.constFind(stream);
     if (it == routes_.constEnd()) return;   // nothing listening
-    auto clean = text;
-    clean.remove(QLatin1Char('\r')).remove(QChar(0));
+    const QString clean = with_plain_line_ends(stream, text);
     if (clean.isEmpty()) return;
     for (int idx : *it) append_to(idx, clean, when);
+}
+
+// "\r\n" is one line end, also when it comes in two pieces, and a "\r" alone is one too: progress that a program prints over itself.
+QString console_panel::with_plain_line_ends(std::uint8_t stream, const QString& text) {
+    QString out;
+    out.reserve(text.size());
+    bool after_cr = after_cr_.contains(stream);
+    for (const QChar ch : text) {
+        if (ch.isNull()) continue;
+        if (ch == QLatin1Char('\r')) {
+            out += QLatin1Char('\n');
+        } else if (ch != QLatin1Char('\n') || !after_cr) {
+            out += ch;
+        }
+        after_cr = ch == QLatin1Char('\r');
+    }
+    if (after_cr) after_cr_.insert(stream);
+    else          after_cr_.remove(stream);
+    return out;
 }
 
 void console_panel::append_to(int channel_index, const QString& text, const QDateTime& when) {
@@ -222,7 +241,13 @@ void console_panel::append_to(int channel_index, const QString& text, const QDat
 
     auto* bar = cv.view->verticalScrollBar();
     const bool follow = cv.at_end();
-    const int  was_at = bar->value();
+    // A full view drops its oldest lines, so stay at the text and not at the number of the line.
+    // The value of the scroll bar counts lines as they are shown: a wrapped one is several.
+    const auto* doc = cv.view->document();
+    const QTextBlock top = doc->findBlockByLineNumber(bar->value());
+    const int  top_at   = top.isValid() ? top.position() : 0;
+    const int  into_top = top.isValid() ? bar->value() - top.firstLineNumber() : 0;
+    const int  size     = doc->characterCount();
     const auto selected = cv.view->textCursor();
     const bool grows = selected.hasSelection() && selected.selectionEnd() == cv.view->document()->characterCount() - 1;
 
@@ -239,7 +264,13 @@ void console_panel::append_to(int channel_index, const QString& text, const QDat
         keep.setPosition(to, QTextCursor::KeepAnchor);
         cv.view->setTextCursor(keep);
     }
-    bar->setValue(follow ? bar->maximum() : was_at);
+    if (follow) {
+        bar->setValue(bar->maximum());
+    } else {
+        const int dropped = size + static_cast<int>(out.size()) - doc->characterCount();
+        // to the oldest line if the one at the top is gone
+        bar->setValue(top_at < dropped ? 0 : doc->findBlock(top_at - dropped).firstLineNumber() + into_top);
+    }
     cv.end = follow ? bar->value() : -1;
 }
 

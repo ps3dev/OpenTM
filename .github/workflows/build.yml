@@ -70,8 +70,8 @@ jobs:
         run: ctest --preset msvc-release-prebuilt-qt
 
   macos:
-    # release.yml says why Qt is newer here than on Windows.
-    runs-on: macos-26
+    # release.yml says why this is an Intel runner with a newer Qt than Windows.
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
         with:

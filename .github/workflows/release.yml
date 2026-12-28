@@ -161,7 +161,11 @@ jobs:
   macos:
     # Newer Qt than the Windows job: 6.8 links the AGL framework, which the
     # macOS 26 SDK no longer has. 6.10 is the first to support that SDK.
-    runs-on: macos-26
+    #
+    # Intel because GitHub is short of arm64 macOS runners and cancels jobs that
+    # wait 15 minutes for one (actions/runner-images#15291). The build is
+    # universal either way, but only its x86_64 half is run here.
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
         with:
@@ -218,8 +222,10 @@ jobs:
           path: dist/*.dmg
           if-no-files-found: error
 
+  # Does not wait for macOS, whose runners can be unavailable for hours.
+  # publish-macos adds the .dmg.
   publish:
-    needs: [linux, windows, macos]
+    needs: [linux, windows]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -228,7 +234,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-          pattern: opentm-*
+          pattern: opentm-{linux,windows}-*
 
       - name: Collect artifacts
         run: |
@@ -255,3 +261,29 @@ jobs:
               --generate-notes \
               dist/*
           fi
+
+  # If the macOS job got no runner, re-running the failed jobs ends up here and
+  # completes the release.
+  publish-macos:
+    needs: [macos, publish]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: opentm-macos-universal
+          path: dist
+
+      - name: Add the .dmg to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd dist
+          dmg="$(ls *.dmg)"
+          gh release download "${GITHUB_REF_NAME}" --pattern SHA256SUMS --output sums.old
+          # Drop an earlier entry for the same file, so re-running is safe.
+          awk -v f="$dmg" '$2 != f' sums.old > SHA256SUMS
+          sha256sum "$dmg" >> SHA256SUMS
+          cat SHA256SUMS
+          gh release upload "${GITHUB_REF_NAME}" "$dmg" SHA256SUMS --clobber

@@ -102,8 +102,13 @@ TEST_CASE("other programs on the server are counted without our own connections"
         s->connectToHost(QHostAddress::LocalHost, port);
         REQUIRE(wait_for([&] { return s->state() == QAbstractSocket::ConnectedState; }));
     }
-    CHECK(tm_ui::ask_server_usage(at(port), 1).others == 1);
-    CHECK(tm_ui::ask_server_usage(at(port), 2).others == 0);
+    // The server may notice a little later that the one who asked before is gone.
+    const auto others = [&](int own, int expected) {
+        return wait_for([&] { return tm_ui::ask_server_usage(at(port), own).others == expected; });
+    };
+    CHECK(others(1, 1));
+    CHECK(others(2, 0));
+    CHECK(others(1, 1));   // the debugger is still counted, and not just somebody on the way out
 }
 
 TEST_CASE("a missing and a silent server are told apart", "[exit]") {

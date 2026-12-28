@@ -2,9 +2,10 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <tm_ui/app_prefs.h>
 #include <tm_ui/panels/console_panel.h>
 
-#include <QFontInfo>
+#include <QFontDatabase>
 #include <QMenu>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -163,6 +164,19 @@ TEST_CASE("the menu only offers what the program can do", "[console_panel]") {
     auto debugger = menu_of(c.view("All"));
     CHECK(debugger.contains("Save Channel to File..."));
     CHECK_FALSE(debugger.contains("Console Settings..."));
+}
 
-    CHECK(QFontInfo(c.view("All")->font()).fixedPitch());
+TEST_CASE("the console uses the font of the system if the chosen one is not installed", "[console_panel]") {
+    ensure_app();
+    const auto family = console_font_family();
+    const int  size   = console_font_point_size();
+    set_console_font(QStringLiteral("no font has this name"), 13);
+    {
+        // not whether it is fixed-width: without a display there may be no such font at all, as on Windows
+        console c;
+        const auto font = c.view("All")->font();
+        CHECK(font.family() == QFontDatabase::systemFont(QFontDatabase::FixedFont).family());
+        CHECK(font.pointSize() == 13);
+    }
+    set_console_font(family, size);
 }

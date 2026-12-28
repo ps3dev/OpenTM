@@ -1,6 +1,6 @@
 name: Retry
 # GitHub cancels a job that got no runner within 15 minutes, which happens to
-# the macOS ones. Runs such a job again, up to three attempts in all. A job that
+# the macOS ones. Runs such a job again, at most three attempts in all. A job that
 # failed, or that somebody or a newer push cancelled, stays as it is.
 #
 # GitHub only uses the copy of this file on main. It never runs anything from
@@ -50,6 +50,7 @@ jobs:
         env:
           JOB: repos/${{ github.repository }}/actions/jobs/${{ steps.look.outputs.job }}
           RUNS: repos/${{ github.repository }}/actions/workflows/${{ github.event.workflow_run.workflow_id }}/runs
+          WORKFLOW: ${{ github.event.workflow_run.name }}
           EVENT: ${{ github.event.workflow_run.event }}
           BRANCH: ${{ github.event.workflow_run.head_branch }}
           HEAD_REPO: ${{ github.event.workflow_run.head_repository.id }}
@@ -61,9 +62,13 @@ jobs:
             exit
           fi
 
-          # An old build of a pull request would cancel the newer one.
-          if [[ "$EVENT" == "pull_request" ]]; then
-            newest="$(gh api -X GET "$RUNS" -f event="$EVENT" -f branch="$BRANCH" \
+          # An old run would cancel a newer one of the same pull request or
+          # release. The builds of main do not cancel each other.
+          if [[ "$EVENT" == "pull_request" || "$WORKFLOW" == "Release" ]]; then
+            query=(-f branch="$BRANCH")
+            # A tag and a run by hand on that tag are the same release.
+            [[ "$WORKFLOW" == "Release" ]] || query+=(-f event="$EVENT")
+            newest="$(gh api -X GET "$RUNS" "${query[@]}" \
               --jq "[.workflow_runs[] | select(.head_repository.id == $HEAD_REPO) | .run_number] | max")"
             if [[ "$newest" != "$NUMBER" ]]; then
               echo "there is a newer build"

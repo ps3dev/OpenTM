@@ -56,9 +56,14 @@ jobs:
             gh release upload "${GITHUB_REF_NAME}" dist/* --clobber
           else
             echo "creating release ${GITHUB_REF_NAME}"
+            # The changes since the last release, and not since the "dev" one.
+            since=()
+            if last="$(gh release view --json tagName --jq .tagName 2>/dev/null)"; then
+              since=(--notes-start-tag "$last")
+            fi
             gh release create "${GITHUB_REF_NAME}" \
               --title "OpenTM ${GITHUB_REF_NAME}" \
-              --generate-notes \
+              --generate-notes "${since[@]}" \
               dist/*
           fi
 

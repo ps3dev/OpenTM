@@ -17,6 +17,7 @@
 #include <QProcess>
 #include <QSystemTrayIcon>
 #include <QTcpSocket>
+#include <QTimer>
 
 namespace opentm::tm_tray {
 
@@ -141,6 +142,15 @@ void tray_supervisor::claim_server_ownership() {
             QJsonDocument(QJsonObject{{"id", 1}, {"method", "server.own"}})
                 .toJson(QJsonDocument::Compact));
         owner_link_->write("\n");
+    });
+    // The process has started but may not be listening yet, and a refused
+    // connection is not retried by itself. Without the claim the server
+    // would outlive a killed tray.
+    connect(owner_link_, &QTcpSocket::errorOccurred, this, [this](QAbstractSocket::SocketError e) {
+        if (e != QAbstractSocket::ConnectionRefusedError) return;
+        QTimer::singleShot(100, owner_link_, [this] {
+            if (server_running()) owner_link_->connectToHost(QHostAddress::LocalHost, port_);
+        });
     });
     owner_link_->connectToHost(QHostAddress::LocalHost, port_);
 }

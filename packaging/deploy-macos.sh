@@ -11,7 +11,9 @@ DIST="${OPENTM_DIST_DIR:-$ROOT/dist}"
 
 VERSION=""
 ARCHS="$(uname -m)"
-MIN_MACOS=""
+# Without --min-macos, claim only the macOS this is built on: a local Qt, such
+# as Homebrew's, is not built for anything older.
+MIN_MACOS="${MACOSX_DEPLOYMENT_TARGET:-$(sw_vers -productVersion | cut -d. -f1,2)}"
 RUN_TESTS=0
 JOBS="$(sysctl -n hw.logicalcpu)"
 
@@ -112,7 +114,14 @@ BAD=0
 while IFS= read -r -d '' f; do
     file -b "$f" | grep -q 'Mach-O' || continue
     while IFS= read -r p; do
-        [[ -z "$p" ]] || install_name_tool -delete_rpath "$p" "$f" 2>/dev/null
+        [[ -n "$p" ]] || continue
+        # Quiet unless it fails: it warns about every signature it invalidates,
+        # and the bundle is signed again below.
+        if ! out="$(install_name_tool -delete_rpath "$p" "$f" 2>&1)"; then
+            echo "[deploy] ERROR: could not remove rpath $p from ${f#"$APP"/}:" >&2
+            echo "$out" >&2
+            exit 1
+        fi
     done <<< "$(outside_refs RPATH "$f")"
 
     refs="$(outside_refs LOAD "$f")"

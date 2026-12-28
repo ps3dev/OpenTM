@@ -31,6 +31,11 @@ for arg in "$@"; do
     esac
 done
 
+if [[ "${PRESET}" == "linux-debug-vcpkg" && "${OS}" != "linux" ]]; then
+    echo "[build.sh] ERROR: the vcpkg preset is Linux only. Run without 'vcpkg' to use Homebrew's Qt."
+    exit 1
+fi
+
 if [[ "${PRESET}" == "linux-debug-vcpkg" && -z "${VCPKG_ROOT:-}" ]]; then
     echo "[build.sh] ERROR: vcpkg preset selected but VCPKG_ROOT is not set."
     exit 1

@@ -56,7 +56,7 @@ cmake --build --preset macos-debug
 ctest --preset macos-debug
 ```
 
-`./build.sh release run` works here too. For a Qt from the official installer instead of Homebrew, add `-DCMAKE_PREFIX_PATH=$HOME/Qt/6.8.3/macos` to the first command. Qt older than 6.9 does not link against the macOS 26 SDK, which dropped the AGL framework.
+`./build.sh release run` works here too. For a Qt from the official installer instead of Homebrew, add `-DCMAKE_PREFIX_PATH=$HOME/Qt/6.10.3/macos` to the first command. Use Qt 6.10 or newer with Xcode 26: Qt 6.8 does not link against the macOS 26 SDK, which dropped the AGL framework.
 
 `packaging/deploy-macos.sh` builds `OpenTM.app` with Qt bundled and writes a `.dmg` to `dist/`. It builds for the machine it runs on; `--universal` covers Apple silicon and Intel, but needs a universal Qt, which the official one is and Homebrew's is not. The app is signed ad hoc, not notarized.
 

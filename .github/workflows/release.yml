@@ -159,9 +159,9 @@ jobs:
           if-no-files-found: error
 
   macos:
-    # Not macos-latest: Qt 6.8 links the AGL framework, which the macOS 26 SDK
-    # no longer has. Moving past this image means moving to a newer Qt.
-    runs-on: macos-15
+    # Newer Qt than the Windows job: 6.8 links the AGL framework, which the
+    # macOS 26 SDK no longer has. 6.10 is the first to support that SDK.
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
         with:
@@ -171,16 +171,16 @@ jobs:
       - name: Install Qt
         uses: jurplel/install-qt-action@v4
         with:
-          version: '6.8.3'
+          version: '6.10.3'
           host: mac
           target: desktop
           arch: clang_64
           cache: true
 
       # Qt's own macOS binaries are universal, so one build covers Apple
-      # silicon and Intel. 12.0 is the oldest macOS Qt 6.8 supports.
+      # silicon and Intel. 13.0 is the oldest macOS Qt 6.10 supports.
       - name: Build, test and package
-        run: ./packaging/deploy-macos.sh --universal --min-macos 12.0 --test
+        run: ./packaging/deploy-macos.sh --universal --min-macos 13.0 --test
 
       - name: Smoke-test the package
         run: |

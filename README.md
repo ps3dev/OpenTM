@@ -41,7 +41,7 @@ Working against real hardware:
 
 
 
-Builds are on the [releases page](../../releases). On Windows, unzip and run `opentm_app.exe`. On Linux, either the `.AppImage` (one file, `chmod +x` and run) or the `.tar.gz` (unpack anywhere, run `bin/opentm_app`). On macOS (12 or newer, Apple silicon or Intel), open the `.dmg` and drag OpenTM to Applications. All of them carry their own Qt, so nothing needs installing.
+Builds are on the [releases page](../../releases). On Windows, unzip and run `opentm_app.exe`. On Linux, either the `.AppImage` (one file, `chmod +x` and run) or the `.tar.gz` (unpack anywhere, run `bin/opentm_app`). On macOS (13 or newer, Apple silicon or Intel), open the `.dmg` and drag OpenTM to Applications. All of them carry their own Qt, so nothing needs installing.
 
 The macOS build is not notarized, so macOS blocks the first launch: try to open it once, then allow it under System Settings > Privacy & Security > Open Anyway. It also asks for local network access, which it needs to reach a console.
 

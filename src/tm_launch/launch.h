@@ -14,4 +14,7 @@ quint16 ensure_server(QString* err);
 
 quint16 restart_server(QString* err);
 
+// ends the tray and the server; for the window, which is closing already
+bool quit_supervisor();
+
 } // namespace opentm::tm_launch

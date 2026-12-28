@@ -101,4 +101,9 @@ quint16 restart_server(QString* err) {
     return ensure_server(err);
 }
 
+bool quit_supervisor() {
+    const QJsonObject request{{"method", "quit"}, {"gui_is_closing", true}};
+    return !single_instance::request(QLatin1String(supervisor_socket), QJsonDocument(request).toJson(QJsonDocument::Compact), 1500).isEmpty();
+}
+
 } // namespace opentm::tm_launch

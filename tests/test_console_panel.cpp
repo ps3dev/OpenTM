@@ -17,7 +17,6 @@ namespace {
 
 struct console {
     console() {
-        ensure_app();
         panel.resize(500, 300);
         panel.show();
         spin();
@@ -46,6 +45,7 @@ struct console {
         spin();
     }
 
+    const bool    app = (ensure_app(), true);   // before the first widget
     console_panel panel;
     QTabWidget*   tabs = nullptr;
 };

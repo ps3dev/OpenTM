@@ -7,7 +7,15 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-if [[ -z "${OPENTM_PR:-}" ]] && tag="$(git describe --tags --exact-match 2>/dev/null)"; then
+# On GitHub only the tag that is being released counts, not one that happens to
+# be on the same commit.
+if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
+    tag=""
+    [[ "${GITHUB_REF_TYPE:-}" == "tag" ]] && tag="$GITHUB_REF_NAME"
+else
+    tag="$(git describe --tags --exact-match 2>/dev/null || true)"
+fi
+if [[ -n "$tag" ]]; then
     echo "${tag#v}"
     exit
 fi

@@ -40,6 +40,8 @@ public:
     void reset_console();
     // resume the process rather than leaving it stopped behind 
     void closeEvent(QCloseEvent* e) override;
+    // after closing: neither the tray nor the server is needed any more
+    bool ends_background() const { return ends_background_; }
 
 private:
     struct program_to_load {
@@ -71,6 +73,7 @@ private:
     void wire_session();
     void drop_session();
     void refresh_buttons();
+    bool may_close();
     void begin_detach(bool disconnect_console);
     void finish_release();
     void finish_detach();
@@ -95,6 +98,9 @@ private:
     std::uint32_t    pid_          = 0;
     detach_step      detach_       = detach_step::none;
     bool             detach_disconnects_ = true;
+    bool             closing_         = false;   // asking whether to
+    bool             closes_when_detached_ = false;
+    bool             ends_background_ = false;
     std::optional<program_to_load> pending_load_;   // until the running process has ended
     bool             restarting_   = false;         // we have reset the console and it is not back yet
     int              restarts_     = 0;

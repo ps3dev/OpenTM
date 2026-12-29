@@ -8,6 +8,8 @@
 #include <tm_session/stored_targets.h>
 #include <tm_session/symbol_files.h>
 #include <tm_session/target_address.h>
+#include <tm_ui/app_prefs.h>
+#include <tm_ui/close_question.h>
 #include <tm_ui/load_executable_dialog.h>
 #include <tm_ui/icons.h>
 #include <tm_ui/panels/console_panel.h>
@@ -29,6 +31,7 @@
 #include <tm_session/remote_session.h>
 #include <tm_session/reset_choice.h>
 #include <tm_session/rpc_client.h>
+#include <tm_session/server_usage.h>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -52,6 +55,7 @@ namespace opentm::tm_ui {
 
 static constexpr int restart_limit_ms = 125000;
 static constexpr int server_reply_ms  = 3000;
+static constexpr int no_answer_ms     = 8000;   // a console that is there answers within a second
 
 namespace {
 
@@ -124,7 +128,7 @@ void debugger_window::build_ui() {
     };
     attach_btn_ = button(QStringLiteral("connect"), tr("Attach"), tr("Connect to the console and debug the program that runs there"));
     detach_btn_ = button(QStringLiteral("disconnect"), tr("Detach"), tr("Remove the breakpoints, let the program run on and disconnect from the console, so another tool can use it"));
-    load_btn_   = button(QStringLiteral("load"), tr("Load..."), tr("Start a program for debugging. It stops at main() or before its first instruction."));
+    load_btn_   = button(QStringLiteral("load"), tr("Load..."), QString());
     connect(detach_btn_, &QToolButton::clicked, this, &debugger_window::detach);
     connect(load_btn_, &QToolButton::clicked, this, &debugger_window::load_program);
 
@@ -186,10 +190,51 @@ void debugger_window::refresh_buttons() {
     target_menu_->menuAction()->setEnabled(can_attach());
     detach_btn_->setEnabled(idle && session_);
     load_btn_->setEnabled(idle && session_ && ready_ && !pending_load_);
+    const auto load_hint = load_btn_->isEnabled() ? QString() : QStringLiteral("<br>") + (session_ ? tr("Not possible yet: the console is not ready.") : tr("Attach to a console first."));
+    load_btn_->setToolTip(QStringLiteral("<b>%1</b><br>%2%3").arg(load_btn_->text(), tr("Start a program for debugging. It stops at main() or before its first instruction."), load_hint));
     reset_btn_->setEnabled(idle && session_ && ready_ && !pending_load_);
 }
 
+// true to close at once. False also if it closes by itself as soon as the console is disconnected.
+bool debugger_window::may_close() {
+    // logging out ends the server anyway, and must not wait for an answer
+    if (closes_when_detached_ || !backend_.start_server || qApp->isSavingSession()) return true;
+
+    const auto* remote = qobject_cast<const remote_session*>(session_);
+    const auto usage = ask_server_usage(backend_, remote && remote->is_attached() ? 1 : 0);
+    auto what = decide_on_close(usage, on_close());
+    // a connection that others use, or that was kept before, is not the debugger's to end
+    if (!usage.consoles.isEmpty() && (usage.others > 0 || !session_)) what = close_decision::leave_running;
+
+    if (what == close_decision::ask) {
+        close_question box(usage, tr("OpenTM Debugger"), tr("the Preferences of the target manager"), this);
+        const auto answer = box.ask();
+        if (answer == close_question::answer::stay) return false;
+        what = answer == close_question::answer::disconnect ? close_decision::end_all : close_decision::leave_running;
+    }
+    if (what == close_decision::leave_running) return true;
+
+    ends_background_ = true;
+    if (!session_ || usage.consoles.isEmpty()) return true;
+    // the breakpoints have to be gone before the connection is
+    closes_when_detached_ = true;
+    if (detach_ == detach_step::none || detach_ == detach_step::asking) begin_detach(true);
+    detach_disconnects_ = true;
+    return false;
+}
+
 void debugger_window::closeEvent(QCloseEvent* e) {
+    if (closing_) {   // asked again while the question is open
+        e->ignore();
+        return;
+    }
+    closing_ = true;
+    const bool close_now = may_close();
+    closing_ = false;
+    if (!close_now) {
+        e->ignore();
+        return;
+    }
     save_layout();
     if (session_ && panel_) {
         panel_->release_process();
@@ -536,6 +581,11 @@ void debugger_window::open_session() {
     session_->set_target(target_);
     session_->connect_to_target();
     set_state(tr("attaching to %1...").arg(host));
+    QTimer::singleShot(no_answer_ms, session_, [this, host] {
+        if (link_ != link_state::connecting || ready_ || detach_ != detach_step::none) return;
+        set_state(tr("%1 does not answer - is another tool connected to it?").arg(host));
+        append_log(tr("!! %1 does not answer. It takes one tool at a time: disconnect others, such as the Target Manager of the SDK. If the console is off, turn it on.").arg(host));
+    });
 
     if (session_->is_session_ready()) {
         link_  = link_state::up;
@@ -630,6 +680,10 @@ void debugger_window::finish_detach() {
     const bool kept = !detach_disconnects_;
     drop_session();
     append_log(kept ? tr("-- detached, the session server keeps its connection to %1").arg(host) : tr("-- detached, %1 is free for other tools").arg(host));
+    if (closes_when_detached_) {
+        close();
+        return;
+    }
     set_state(kept ? tr("detached, connection kept") : tr("detached from %1").arg(host));
 }
 

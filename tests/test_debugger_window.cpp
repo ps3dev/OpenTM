@@ -1,6 +1,7 @@
 #include "qt_app.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <tm_dbg/debugger_panel.h>
 #include <tm_dbg/debugger_window.h>
@@ -8,14 +9,18 @@
 #include <tm_session/app_settings.h>
 #include <tm_session/stored_targets.h>
 #include <tm_session/session_api.h>
+#include <tm_ui/app_prefs.h>
+#include <tm_ui/close_question.h>
 #include <tm_ui/panels/console_panel.h>
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMenuBar>
@@ -26,6 +31,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QToolButton>
+#include <QTimer>
 #include <QTreeWidget>
 
 #include <functional>
@@ -111,6 +117,9 @@ struct fake_server {
     int                lists   = 0;
     bool               answers = true;
     bool               connecting = false;
+    bool               ready   = false;   // the console is there
+    int                clients = 3;       // the tray, the debugger and the question
+    QStringList        methods;
 
     fake_server() {
         REQUIRE(tcp.listen(QHostAddress::LocalHost));
@@ -127,7 +136,10 @@ struct fake_server {
         const auto method = q.value("method").toString();
         const auto p      = q.value("params").toObject();
         QJsonObject result;
-        if (method == "target.list") {
+        methods << method;
+        if (method == "server.status") {
+            result = {{"clients", clients}, {"has_owner", true}};
+        } else if (method == "target.list") {
             ++lists;
             if (!answers) return;
             result = {{"targets", open}};
@@ -141,6 +153,16 @@ struct fake_server {
             result = {{"state", static_cast<int>(connecting ? state::tcp_connecting : state::disconnected)}, {"connected", false}};
         }
         c->write(QJsonDocument(QJsonObject{{"id", q.value("id")}, {"ok", true}, {"result", result}}).toJson(QJsonDocument::Compact) + "\n");
+        if (method == "target.connect" && ready) {
+            event(c, "conn_state", {{"state", static_cast<int>(state::ready)}});
+            event(c, "session_ready", {});
+        }
+        if (method == "target.disconnect") event(c, "conn_state", {{"state", static_cast<int>(state::disconnected)}});
+        if (method == "process.list") event(c, "processes", {{"processes", QJsonArray{QJsonObject{{"pid", "0x1000500"}, {"path", "/app_home/a.self"}}}}});
+    }
+
+    void event(QTcpSocket* c, const char* name, const QJsonObject& params) {
+        c->write(QJsonDocument(QJsonObject{{"event", name}, {"target", "a"}, {"params", params}}).toJson(QJsonDocument::Compact) + "\n");
     }
 
     session_backend backend() const {
@@ -439,4 +461,145 @@ TEST_CASE("the TTY pane has the font chosen in the target manager", "[debugger_w
     debugger_window w(session_backend{}, {});
     CHECK(w.findChild<console_panel*>()->findChild<QPlainTextEdit*>()->font().pointSize() == 17);
     app_settings().remove(QStringLiteral("ui/console_font_size"));
+}
+
+TEST_CASE("closing the debugger asks about a connected console", "[debugger_window]") {
+    ensure_app();
+    const stored targets({console("a", "PS3Dev", "127.0.0.5")});
+    app_settings().remove(QStringLiteral("ui/on_close"));
+    fake_server server;
+    server.ready = true;
+    auto backend = server.backend();
+    backend.start_server = [](QString*) -> quint16 { return 0; };   // the usual case: it uses the one of the tray
+
+    int     asked = 0;
+    QString press = QStringLiteral("Cancel");
+    bool    remember = false;
+    QString text;
+    QTimer  answers;
+    QObject::connect(&answers, &QTimer::timeout, [&] {
+        auto* box = qobject_cast<close_question*>(QApplication::activeModalWidget());
+        if (!box) return;
+        ++asked;
+        text = box->text();
+        box->checkBox()->setChecked(remember);
+        for (auto* b : box->buttons()) {
+            if (b->text().remove(QLatin1Char('&')) == press) { b->click(); return; }
+        }
+        box->reject();
+    });
+    answers.start(10);
+
+    const auto attach = [&](debugger_window& w) {
+        w.show();
+        REQUIRE(wait_for([&] { return target_menu(w)->menuAction()->isEnabled(); }));
+        REQUIRE(choose(w, "PS3Dev  (127.0.0.5:9, DEX)"));
+        button(w, "Attach")->click();
+        REQUIRE(wait_for([&] { return button(w, "Load...")->isEnabled(); }));
+        auto now = open_console("a", "PS3Dev", "127.0.0.5", "/x");
+        now["state"] = static_cast<int>(state::ready);
+        server.open = {now};
+        wait_for([] { return false; }, 100);
+    };
+
+    SECTION("cancelled, then kept") {
+        debugger_window w(backend, {});
+        attach(w);
+        CHECK_FALSE(w.close());
+        CHECK(asked == 1);
+        CHECK(text.contains("PS3Dev is still connected"));
+        CHECK(w.isVisible());
+        CHECK(button(w, "Load...")->isEnabled());
+        press = QStringLiteral("Keep Connected");
+        CHECK(w.close());
+        CHECK(asked == 2);
+        CHECK_FALSE(w.ends_background());
+        CHECK_FALSE(server.methods.contains("target.disconnect"));
+        CHECK(on_close() == close_preference::ask);
+    }
+    SECTION("disconnected, after the breakpoints are gone") {
+        debugger_window w(backend, {});
+        attach(w);
+        emit w.findChild<session_api*>()->debug_breakpoint_added(0x10000, 0);
+        press = QStringLiteral("Disconnect and Exit");
+        w.close();
+        CHECK(wait_for([&] { return !w.isVisible(); }));
+        CHECK(asked == 1);
+        CHECK(w.ends_background());
+        const auto cleared = server.methods.indexOf("debug.clear_breakpoint");
+        CHECK(cleared >= 0);
+        CHECK(cleared < server.methods.indexOf("target.disconnect"));
+    }
+    SECTION("the answer is stored for both programs") {
+        debugger_window w(backend, {});
+        attach(w);
+        press    = QStringLiteral("Keep Connected");
+        remember = true;
+        CHECK(w.close());
+        CHECK(on_close() == close_preference::keep);
+        w.show();
+        CHECK(w.close());
+        CHECK(asked == 1);
+        set_on_close(close_preference::disconnect);
+        w.show();
+        w.close();
+        CHECK(wait_for([&] { return !w.isVisible(); }));
+        CHECK(asked == 1);
+        CHECK(w.ends_background());
+        CHECK(server.methods.contains("target.disconnect"));
+    }
+    SECTION("the target manager uses it too") {
+        debugger_window w(backend, {});
+        attach(w);
+        server.clients = 4;
+        CHECK(w.close());
+        CHECK(asked == 0);
+        CHECK_FALSE(w.ends_background());
+        CHECK_FALSE(server.methods.contains("target.disconnect"));
+    }
+    SECTION("a server that was named is left alone") {
+        backend.start_server = {};
+        debugger_window w(backend, {});
+        attach(w);
+        CHECK(w.close());
+        CHECK(asked == 0);
+        CHECK_FALSE(w.ends_background());
+    }
+    SECTION("not attached") {
+        server.clients = 2;
+        debugger_window w(backend, {});
+        w.show();
+        REQUIRE(wait_for([&] { return target_menu(w)->menuAction()->isEnabled(); }));
+        const bool kept_one = GENERATE(false, true);   // by the target manager, before
+        if (kept_one) {
+            auto now = open_console("a", "PS3Dev", "127.0.0.5", "/x");
+            now["state"] = static_cast<int>(state::ready);
+            server.open = {now};
+        }
+        CHECK(w.close());
+        CHECK(asked == 0);
+        CHECK(w.ends_background() == !kept_one);
+    }
+    app_settings().remove(QStringLiteral("ui/on_close"));
+}
+
+TEST_CASE("the debugger says why nothing can be loaded", "[debugger_window]") {
+    ensure_app();
+    const stored targets({console("a", "PS3Dev", "127.0.0.5")});
+    fake_server server;   // connects, but the console never answers, as when another tool has it
+    debugger_window w(server.backend(), {});
+    CHECK(button(w, "Load...")->toolTip().contains("Attach to a console first"));
+    REQUIRE(wait_for([&] { return target_menu(w)->menuAction()->isEnabled(); }));
+    REQUIRE(choose(w, "PS3Dev  (127.0.0.5:9, DEX)"));
+    button(w, "Attach")->click();
+    REQUIRE(wait_for([&] { return server.connecting; }));
+    CHECK(button(w, "Load...")->toolTip().contains("not ready"));
+    const auto says = [&] {
+        for (auto* l : w.findChildren<QLabel*>()) {
+            if (l->text().contains("does not answer")) return true;
+        }
+        return false;
+    };
+    CHECK_FALSE(says());
+    CHECK(wait_for(says, 10000));
 }

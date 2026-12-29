@@ -603,3 +603,41 @@ TEST_CASE("the debugger says why nothing can be loaded", "[debugger_window]") {
     CHECK_FALSE(says());
     CHECK(wait_for(says, 10000));
 }
+
+TEST_CASE("the debugger opens with the size it was closed with", "[debugger_window]") {
+    ensure_app();
+    QSettings().remove(QStringLiteral("debugger/geometry"));
+    QSettings().remove(QStringLiteral("debugger/panes"));
+    const session_backend in_process;
+    const auto settle = [] { wait_for([] { return false; }, 100); };
+    {
+        debugger_window w(in_process, {});
+        CHECK(w.size() == QSize(1200, 900));
+        w.show();
+        w.resize(700, 560);
+        settle();
+        REQUIRE(w.size() == QSize(700, 560));
+        CHECK(w.close());
+    }
+    {
+        debugger_window w(in_process, {});
+        w.show();
+        settle();
+        CHECK(w.size() == QSize(700, 560));
+        CHECK_FALSE(w.isMaximized());
+        w.showMaximized();
+        settle();
+        CHECK(w.close());
+    }
+    {
+        debugger_window w(in_process, {});
+        w.show();
+        settle();
+        CHECK(w.isMaximized());
+        w.showNormal();   // the size from before is still known
+        settle();
+        CHECK(w.size() == QSize(700, 560));
+    }
+    QSettings().remove(QStringLiteral("debugger/geometry"));
+    QSettings().remove(QStringLiteral("debugger/panes"));
+}

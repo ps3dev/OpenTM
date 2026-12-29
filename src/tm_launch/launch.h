@@ -9,8 +9,9 @@ inline constexpr char supervisor_socket[] = "opentm-supervisor";
 inline constexpr char gui_socket[]        = "opentm-gui";
 
 QString sibling_executable(const QString& base_name);
-bool ensure_supervisor(QString* err, int wait_ms = 6000, bool own_output = false);   // own_output: it does not write to ours, nor keep a pipe open
+bool ensure_supervisor(QString* err, int wait_ms = 6000);
 quint16 ensure_server(QString* err);   // returns when the server takes connections
+quint16 running_server();   // its port, 0 if the tray has none or does not run; starts nothing
 bool wait_until_listening(quint16 port, int wait_ms);
 
 quint16 restart_server(QString* err);

@@ -45,7 +45,7 @@ QString sibling_executable(const QString& base_name) {
     return QStandardPaths::findExecutable(base_name);
 }
 
-bool ensure_supervisor(QString* err, int wait_ms, bool own_output) {
+bool ensure_supervisor(QString* err, int wait_ms) {
     if (!single_instance::request(QLatin1String(supervisor_socket), verb("status"), 800).isEmpty()) {
         return true;   // already up
     }
@@ -58,15 +58,7 @@ bool ensure_supervisor(QString* err, int wait_ms, bool own_output) {
         return false;
     }
 
-    QProcess tray;
-    tray.setProgram(exe);
-    tray.setArguments({QStringLiteral("--no-gui")});
-    if (own_output) {
-        tray.setStandardInputFile(QProcess::nullDevice());
-        tray.setStandardOutputFile(QProcess::nullDevice());
-        tray.setStandardErrorFile(QProcess::nullDevice());
-    }
-    if (!tray.startDetached()) {
+    if (!QProcess::startDetached(exe, {QStringLiteral("--no-gui")})) {
         if (err) *err = QStringLiteral("could not start %1").arg(exe);
         return false;
     }
@@ -106,6 +98,11 @@ quint16 ensure_server(QString* err) {
         return 0;
     }
     return port;
+}
+
+quint16 running_server() {
+    const auto status = QJsonDocument::fromJson(single_instance::request(QLatin1String(supervisor_socket), verb("status"))).object();
+    return status.value("server_running").toBool() ? static_cast<quint16>(status.value("port").toInt()) : 0;
 }
 
 bool wait_until_listening(quint16 port, int wait_ms) {

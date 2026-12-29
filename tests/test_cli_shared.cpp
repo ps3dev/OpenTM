@@ -1,5 +1,7 @@
 #include "fake_dex.h"
 
+#include <tm_launch/launch.h>
+#include <tm_launch/single_instance.h>
 #include <tm_server/rpc_server.h>
 #include <tm_session/remote_session.h>
 #include <tm_session/target_session.h>
@@ -9,6 +11,9 @@
 
 #include <QDir>
 #include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLocalSocket>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QTemporaryDir>
@@ -34,7 +39,28 @@ quint16 free_port() {
 
 struct result { int code = -1; QString text; };
 
+// opentm_cli looks for the tray of the user, which is not to be the one of whoever runs the tests
+struct other_user {
+    QByteArray before = qgetenv("USER");
+    other_user()  { qputenv("USER", "opentm-test-" + QByteArray::number(QCoreApplication::applicationPid())); }
+    ~other_user() { if (before.isEmpty()) qunsetenv("USER"); else qputenv("USER", before); }
+};
+
+struct fake_tray {
+    opentm::tm_launch::single_instance socket;
+    QStringList                        asked;
+
+    fake_tray(bool server_running, quint16 port) {
+        QObject::connect(&socket, &opentm::tm_launch::single_instance::request_received, [this, server_running, port](const QByteArray& line, QLocalSocket* peer) {
+            asked << QJsonDocument::fromJson(line).object().value("method").toString();
+            peer->write(QJsonDocument(QJsonObject{{"ok", true}, {"server_running", server_running}, {"port", port}}).toJson(QJsonDocument::Compact) + "\n");
+        });
+        REQUIRE(socket.acquire(QLatin1String(opentm::tm_launch::supervisor_socket)));
+    }
+};
+
 struct setup {
+    other_user                    user;
     fake_dex                      console;
     opentm::tm_server::rpc_server server;
     quint16                       port = free_port();
@@ -112,9 +138,55 @@ TEST_CASE("opentm_cli says when the shared way does not work", "[cli]") {
         const auto r = s.cli({"--ps"});
         INFO(r.text.toStdString());
         CHECK(r.code == 2);
-        CHECK(r.text.contains("no session server"));
+        CHECK(r.text.contains("does not answer"));
         CHECK(s.console.connections == 0);
     }
+}
+
+TEST_CASE("opentm_cli uses the session server of the tray if it runs", "[cli]") {
+    ensure_app();
+    setup s;
+    const auto still_connected = [&] { return s.console.sock && s.console.sock->state() == QAbstractSocket::ConnectedState; };
+    SECTION("it runs") {
+        const fake_tray tray(true, s.port);
+        const auto r = s.cli({"--load", "game.self"}, false);
+        INFO(r.text.toStdString());
+        CHECK(r.code == 0);
+        CHECK(r.text.contains("using the session server"));
+        CHECK(s.server.findChild<opentm::tm_ui::target_session*>() != nullptr);
+        CHECK(s.cli({"--load", "game.self"}, false).code == 0);
+        CHECK(s.console.loads == 2);
+        CHECK(s.console.connections == 1);
+        CHECK_FALSE(wait_for([&] { return !still_connected(); }, 500));
+        CHECK(tray.asked == QStringList{"status", "status"});   // nothing started, nothing stopped
+    }
+    SECTION("the tray has none") {
+        const fake_tray tray(false, s.port);
+        const auto r = s.cli({"--load", "game.self"}, false);
+        INFO(r.text.toStdString());
+        CHECK(r.code == 0);
+        CHECK(r.text.contains("connecting directly"));
+        CHECK(s.console.loads == 1);
+        CHECK(s.server.findChild<opentm::tm_ui::target_session*>() == nullptr);
+        CHECK(wait_for([&] { return !still_connected(); }, 2000));
+        CHECK(tray.asked == QStringList{"status"});
+    }
+}
+
+TEST_CASE("opentm_cli finds the program the same way with and without a server", "[cli]") {
+    ensure_app();
+    setup s;
+    const bool shared = GENERATE(false, true);
+    REQUIRE(QDir(s.dir.path()).mkdir("sub"));
+    REQUIRE(QFile::rename(s.dir.filePath("game.self"), s.dir.filePath("sub/game.self")));
+    CHECK(s.cli({"--load", "game.self"}, shared).code == 1);
+    CHECK(s.console.connections == 0);
+    const bool serve = GENERATE(false, true);
+    const auto r = s.cli(serve ? QStringList{"--load", "game.self", "--serve", "sub"} : QStringList{"--load", "sub/game.self"}, shared);
+    INFO(r.text.toStdString());
+    CHECK(r.code == 0);
+    CHECK(s.console.loads == 1);
+    CHECK(bytes(s.console.last_load).contains("/app_home/game.self"));
 }
 
 TEST_CASE("opentm_cli ends its own connection", "[cli]") {

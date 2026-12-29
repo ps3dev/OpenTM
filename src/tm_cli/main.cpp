@@ -2,7 +2,7 @@
 //
 //   opentm_cli --host 192.0.2.11 --type dex --ls /dev_hdd0/
 //   opentm_cli --host 192.0.2.10 --serve C:/work/build --load build/foo.self
-//   opentm_cli --target PS3Dev --shared --load build/foo.self
+//   opentm_cli --target PS3Dev --load build/foo.self
 //   opentm_cli --host 192.0.2.10 --power-on --wait-agent --load build/foo.self
 //              --pass-on "RESULT: OK" --fail-on "ASSERT"
 //
@@ -35,6 +35,7 @@
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QHostInfo>
@@ -90,13 +91,15 @@ int main(int argc, char** argv) {
         "  power, reset -> mkdir -> upload -> download -> rename -> chmod ->\n"
         "  touch -> rm -> ls -> ps -> settings -> install -> load -> watch\n\n"
         "Exit codes: 0 ok, 1 usage, 2 unreachable, 3 timeout, 4 target refused,\n"
-        "5 --fail-on matched."));
+        "5 --fail-on matched.\n\n"
+        "If the session server of the OpenTM tray runs, it is used, and the console\n"
+        "stays connected there. Otherwise this connects by itself, and disconnects\n"
+        "at the end."));
     p.addHelpOption();
 
     const QCommandLineOption o_host({"H", "host"}, "Target IP or hostname.", "host");
     const QCommandLineOption o_target("target", "Target stored in the target manager, by name or address; instead of --host.", "name");
-    const QCommandLineOption o_shared("shared", "Go through the session server of the tray, started if needed. The connection stays there afterwards, for opentm_app and opentm_dbg.");
-    const QCommandLineOption o_server("server", "Like --shared, with a session server you started yourself.", "host:port");
+    const QCommandLineOption o_server("server", "Use the session server at this address, instead of the one of the tray if that runs.", "host:port");
     const QCommandLineOption o_port({"P", "port"}, "TCP port (default: per type).", "port");
     const QCommandLineOption o_type({"t", "type"}, "decr | dex (default decr).", "type", "decr");
     const QCommandLineOption o_serve("serve", "Host dir exposed as /app_home/.", "dir");
@@ -139,7 +142,7 @@ int main(int argc, char** argv) {
     const QCommandLineOption o_linger("linger", "Keep reading N seconds after the last reply (default 5).", "sec", "5");
     const QCommandLineOption o_quiet("quiet", "Suppress per-frame wire lines. With --stdio, all messages but errors.");
 
-    for (const auto& opt : {o_host, o_target, o_shared, o_server, o_port, o_type, o_serve, o_power_on, o_power_off, o_force, o_reset, o_wol, o_mac, o_wait, o_ls, o_load, o_install, o_ps, o_upload, o_download, o_mkdir, o_rm, o_mv, o_chmod, o_touch, o_sref, o_scommit, o_sapply, o_pass, o_fail, o_tty_out, o_stdio, o_timeout, o_run_timeout, o_linger, o_quiet}) {
+    for (const auto& opt : {o_host, o_target, o_server, o_port, o_type, o_serve, o_power_on, o_power_off, o_force, o_reset, o_wol, o_mac, o_wait, o_ls, o_load, o_install, o_ps, o_upload, o_download, o_mkdir, o_rm, o_mv, o_chmod, o_touch, o_sref, o_scommit, o_sapply, o_pass, o_fail, o_tty_out, o_stdio, o_timeout, o_run_timeout, o_linger, o_quiet}) {
         p.addOption(opt);
     }
     p.process(app);
@@ -162,7 +165,22 @@ int main(int argc, char** argv) {
     }
     using namespace opentm::tm_ui;
     const auto given_type = type_s == QLatin1String("dex") ? opentm::tm_core::target_type::cfw_dex : opentm::tm_core::target_type::decr_tcp;
-    const bool shared     = p.isSet(o_shared) || p.isSet(o_server);
+
+    // a console takes one connection; if there is a session server, it is the one to have it
+    QString server_host = QStringLiteral("127.0.0.1");
+    quint16 server_port = 0;
+    if (p.isSet(o_server)) {
+        const auto address = parse_target_address(p.value(o_server));
+        if (!address) {
+            out() << "error: --server wants HOST:PORT" << Qt::endl;
+            return exit_usage;
+        }
+        server_host = address->host;
+        server_port = address->port != 0 ? address->port : 4300;
+    } else {
+        server_port = opentm::tm_launch::running_server();
+    }
+    const bool shared = server_port != 0;
 
     target_record rec;
     if (p.isSet(o_target)) {
@@ -201,16 +219,16 @@ int main(int argc, char** argv) {
     const auto host_path = [shared](const QString& path) { return shared ? QFileInfo(path).absoluteFilePath() : path; };
     const auto load_path = p.value(o_load);
     const bool load_is_here = p.isSet(o_load) && !load_path.startsWith(QLatin1String("/dev_")) && !load_path.startsWith(QLatin1String("/app_home/")) && !load_path.startsWith(QLatin1String("/host_root/"));
-    if (shared) {
-        if (load_is_here && !QFileInfo(load_path).isFile()) {
+    if (load_is_here && !QFileInfo(load_path).isFile()) {
+        // the console gets it by its name from the served folder
+        if (!p.isSet(o_serve) || !QFileInfo(QDir(rec.file_server_dir).filePath(QFileInfo(load_path).fileName())).isFile()) {
             out() << "error: no such file: " << load_path << Qt::endl;
             return exit_usage;
         }
-        // whatever another program serves, it is not this one
-        if (load_is_here && !p.isSet(o_serve)) rec.file_server_dir = QFileInfo(load_path).absolutePath();
-        else if (p.isSet(o_serve)) rec.file_server_dir = host_path(rec.file_server_dir);
-        else rec.file_server_dir.clear();   // leave it as it is there
     }
+    if (p.isSet(o_serve))  rec.file_server_dir = host_path(rec.file_server_dir);
+    else if (load_is_here) rec.file_server_dir = QFileInfo(load_path).absolutePath();   // whatever else is served, it is not this one
+    else if (shared)       rec.file_server_dir.clear();   // leave it as it is there
 
     QRegularExpression pass_re(p.value(o_pass));
     QRegularExpression fail_re(p.value(o_fail));
@@ -250,28 +268,18 @@ int main(int argc, char** argv) {
     std::unique_ptr<session_api> session;
     remote_session* remote = nullptr;
     if (shared) {
-        QString why, host = QStringLiteral("127.0.0.1");
-        quint16 port = 0;
-        if (p.isSet(o_server)) {
-            const auto address = parse_target_address(p.value(o_server));
-            if (!address) {
-                out() << "error: --server wants HOST:PORT" << Qt::endl;
-                return exit_usage;
-            }
-            host = address->host;
-            port = address->port != 0 ? address->port : 4300;
-        } else if (opentm::tm_launch::ensure_supervisor(&why, 6000, true)) {
-            port = opentm::tm_launch::ensure_server(&why);
-        }
+        // the tray says it runs as soon as it is started, which can be before it listens
+        if (!p.isSet(o_server)) opentm::tm_launch::wait_until_listening(server_port, 5000);
         remote = new remote_session;
         session.reset(remote);
-        if (port == 0 || !remote->attach_tcp(host, port)) {
-            out() << "error: no session server" << (why.isEmpty() ? QString() : QStringLiteral(": ") + why) << Qt::endl;
-            if (!p.isSet(o_server)) out() << "The server belongs to the OpenTM tray, which needs a desktop. Without one, leave out --shared, or start opentm_server and use --server." << Qt::endl;
+        if (!remote->attach_tcp(server_host, server_port)) {
+            out() << "error: the session server at " << format_target_address(server_host, server_port) << " does not answer" << Qt::endl;
             return exit_unreachable;
         }
         remote->keep_server_settings(true);
+        emit_line(QStringLiteral(">>> "), QStringLiteral("using the session server at %1, the console stays connected there").arg(format_target_address(server_host, server_port)));
     } else {
+        emit_line(QStringLiteral(">>> "), QStringLiteral("no session server runs, connecting directly"));
         session = std::make_unique<target_session>();
     }
     auto& ts = *session;

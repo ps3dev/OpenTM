@@ -38,7 +38,7 @@ The Console of the target manager and the TTY pane of the debugger are the same:
 
 ## One console, one owner
 
-The console tracks protocol registration per TCP connection, and it will not give `DBGP` or `DFMP` to a second connection while a first one holds a session. While the GUI is connected, the CLI cannot have that console, and vice versa.
+The console tracks protocol registration per TCP connection, and it will not give `DBGP` or `DFMP` to a second connection while a first one holds a session. While one program is connected directly, no other can have that console.
 
 OpenTM says so plainly rather than hanging, the console's refusal is otherwise silent, and every later request just comes back `NOPROTO`.
 
@@ -57,9 +57,14 @@ A crashed client is harmless: the socket closes and the console frees everything
 
 On macOS `opentm_cli`, like `opentm_server` and `opentm_dbg`, is inside the app, in `/Applications/OpenTM.app/Contents/MacOS/`.
 
-`opentm_cli` opens its own connection, does what it is asked, and exits. It needs no server and leaves nothing running, which suits a build step or a CI job.
+`opentm_cli` does what it is asked, and exits. It says at the start which of the two ways it takes:
 
-With `--shared` it goes through the session server of the tray instead and starts both if needed. The connection stays there when it exits, so `opentm_app` and `opentm_dbg` can take it over. A program given to `--load` is then served from its own folder, unless `--serve` names one. The tray needs a desktop; without one, start `opentm_server --allow-mutating` and use `--server host:port`. `--target` takes a target stored in the target manager by its name, instead of `--host`.
+- If the session server of the tray runs, because `opentm_app` or `opentm_dbg` is open or was left in the background, it goes through that one. The console stays connected there when it exits, also if it was not connected before.
+- Otherwise it opens its own connection and closes it at the end. It starts no server and leaves nothing running, which suits a build step or a CI job. No other program can have the console meanwhile.
+
+`--server host:port` takes a server you started yourself with `opentm_server --allow-mutating`.
+
+A program given to `--load` is served from its own folder, unless `--serve` names one. `--target` takes a target stored in the target manager by its name, instead of `--host`.
 
 A post-build step that runs the thing you just compiled and reports whether it passed:
 

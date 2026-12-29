@@ -17,6 +17,7 @@
 
 #include <tm_launch/launch.h>
 #include <tm_session/app_settings.h>
+#include <tm_session/console_path.h>
 #include <tm_session/find_target.h>
 #include <tm_session/remote_session.h>
 #include <tm_session/server_usage.h>
@@ -235,7 +236,7 @@ int main(int argc, char** argv) {
     // the server runs in another directory
     const auto host_path = [shared](const QString& path) { return shared ? QFileInfo(path).absoluteFilePath() : path; };
     const auto load_path = p.value(o_load);
-    const bool load_is_here = p.isSet(o_load) && !load_path.startsWith(QLatin1String("/dev_")) && !load_path.startsWith(QLatin1String("/app_home/")) && !load_path.startsWith(QLatin1String("/host_root/"));
+    const bool load_is_here = p.isSet(o_load) && !is_console_path(load_path);
     if (load_is_here && !QFileInfo(load_path).isFile()) {
         // the console gets it by its name from the served folder
         if (!p.isSet(o_serve) || !QFileInfo(QDir(rec.file_server_dir).filePath(QFileInfo(load_path).fileName())).isFile()) {

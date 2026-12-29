@@ -80,6 +80,31 @@ TEST_CASE("a load with a reset runs once the console is back", "[load_after_rese
     CHECK(f.session.is_session_ready());
 }
 
+TEST_CASE("a reset as soon as the session is ready is not followed by another command", "[load_after_reset]") {
+    ensure_app();
+    fake_dex       console;
+    target_session session;
+    target_record  r;
+    r.name = "PS3";
+    r.host = "127.0.0.1";
+    r.port = console.port;
+    r.type = core::target_type::cfw_dex;
+    r.file_server_dir = "/tmp";
+    r.timeouts.reconnect_ms = 100;
+    session.set_target(r);
+    // opentm_cli does it this way
+    bool sent = false;
+    QObject::connect(&session, &target_session::session_ready, &session, [&] {
+        if (std::exchange(sent, true)) return;
+        load_options o;
+        o.reset_target = true;
+        session.load_executable("/app_home/a.self", o);
+    });
+    session.connect_to_target();
+    CHECK(wait_for([&] { return console.loads > 0; }, 9000));
+    CHECK(console.resets == 1);
+}
+
 TEST_CASE("an agent that reports in before the reset does not start the load", "[load_after_reset]") {
     ensure_app();
     fixture f;

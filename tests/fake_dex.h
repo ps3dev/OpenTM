@@ -53,6 +53,7 @@ struct fake_dex {
     bool answers_load  = false;
     bool program_runs  = false;    // from the load on
     std::vector<std::byte> last_load;
+    int  commands = 0;             // to the communications processor
     int  silent = 0;               // so many connections are taken without an answer
 
     fake_dex() {
@@ -163,6 +164,7 @@ struct fake_dex {
             if (r.frame->category == 0x0200 && get(p, 0, 4) == 0x300) reads.push_back((static_cast<std::uint64_t>(get(p, 16, 4)) << 32) | get(p, 20, 4));
             if (r.frame->category != 0x0020) continue;
             const auto cmd = get(p, 4, 2);
+            ++commands;
             if (cmd == 0x0102 && agent_first) agent_up();
             std::vector<std::byte> reply;
             put(reply, 0x0021, 2);
@@ -175,7 +177,8 @@ struct fake_dex {
             if (cmd == 0x2006 || cmd == 0x200a || cmd == 0x2106 || cmd == 0x210a) {
                 reset_cmd   = cmd;
                 reset_bytes = static_cast<std::uint32_t>(p.size()) - 8;
-                restart();
+                // like the real one: confirmed, but dropped if another command follows at once
+                QTimer::singleShot(30, sock, [this, n = commands] { if (n == commands) restart(); });
             }
         }
     }

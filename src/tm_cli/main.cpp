@@ -450,7 +450,7 @@ int main(int argc, char** argv) {
     });
     QObject::connect(&ts, &session_api::transfer_failed, [&](std::uint32_t result) {
         if (!ts.reply_is_ours()) return;
-        emit_line(QStringLiteral("!!  "), QStringLiteral("transfer refused, result=0x%1").arg(result, 0, 16));
+        emit_line(QStringLiteral("!!  "), result == session_api::transfer_dropped ? QStringLiteral("the console dropped the transfer, because another one was started") : QStringLiteral("transfer refused, result=0x%1").arg(result, 0, 16));
         done_one(owed.transfer, exit_refused);
     });
     QObject::connect(&ts, &session_api::directory_listed, [&](const QString& path, std::vector<opentm::tm_core::dfmp_file_entry> entries) {

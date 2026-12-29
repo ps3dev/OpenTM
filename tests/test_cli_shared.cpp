@@ -4,6 +4,7 @@
 #include <tm_launch/single_instance.h>
 #include <tm_server/rpc_server.h>
 #include <tm_session/remote_session.h>
+#include <tm_session/request_log.h>
 #include <tm_session/target_session.h>
 
 #include <catch2/catch_test_macros.hpp>
@@ -327,6 +328,8 @@ struct other_client {
         QObject::connect(&session, &api::log_message, [this](const QString& l) { log << l; });
         QObject::connect(&session, &api::directory_listed, [this](const QString& path) { heard << (session.reply_is_ours() ? "ours " : "other ") + path; });
         QObject::connect(&session, &api::file_op_finished, [this](const QString& op) { heard << (session.reply_is_ours() ? "ours " : "other ") + op; });
+        QObject::connect(&session, &api::transfer_finished, [this] { heard << (session.reply_is_ours() ? "ours transfer" : "other transfer"); });
+        QObject::connect(&session, &api::transfer_failed, [this](std::uint32_t r) { heard << (session.reply_is_ours() ? "ours " : "other ") + (r == api::transfer_dropped ? QStringLiteral("dropped") : QString::number(r, 16)); });
         QObject::connect(&session, &api::process_list_ready, [this] { heard << (session.reply_is_ours() ? "ours ps" : "other ps"); });
         REQUIRE(session.attach_tcp("127.0.0.1", s.port));
         opentm::tm_ui::target_record r;
@@ -382,19 +385,56 @@ TEST_CASE("opentm_cli does not take the reply to another program for its own", "
         CHECK(r.code == 3);
     }
     SECTION("a transfer") {
-        const bool own = GENERATE(false, true);
+        // one of another program drops it; the console tells only about the later one
+        const bool same_kind = GENERATE(false, true);
         s.console.on_file = [&](fake_dex::file_request f) {
             if (f.op != 0x12) return;
             asked.push_back(f);
             s.console.answer_file(f.seq, 0x11);
-            if (asked.size() == 1) other.session.download_file("/dev_hdd0/b", s.dir.filePath("b"), 0);
-            else s.console.answer_file(0, 0x13, 0, own ? asked[0].id : f.id);
+            if (asked.size() > 1) s.console.answer_file(0, 0x13, 0, f.id);
+            else if (same_kind) other.session.upload_file(s.dir.filePath("game.self"), "/dev_hdd0/b");
+            else other.session.download_file("/dev_hdd0/b", s.dir.filePath("b"), 0);
         };
         r = s.cli({"--upload", "game.self:/dev_hdd0/x"});
-        CHECK(r.code == (own ? 0 : 3));
+        CHECK(r.code == 4);
+        CHECK(r.text.contains("dropped"));
+        CHECK(wait_for([&] { return other.heard == QStringList{"other dropped", "ours transfer"}; }, 2000));
     }
     INFO(r.text.toStdString());
     CHECK(asked.size() == 2);
+}
+
+TEST_CASE("a dropped transfer does not take the results of later ones", "[cli]") {
+    ensure_app();
+    setup s;
+    other_client other(s);
+    int asked = 0;
+    s.console.on_file = [&](fake_dex::file_request f) {
+        if (f.op != 0x12) return;
+        s.console.answer_file(f.seq, 0x11);
+        if (++asked > 1) s.console.answer_file(0, 0x13, 0, f.id);
+    };
+    const bool first_up = GENERATE(false, true);
+    if (first_up) other.session.upload_file(s.dir.filePath("game.self"), "/dev_hdd0/b");
+    else other.session.download_file("/dev_hdd0/b", s.dir.filePath("b"), 0);
+    REQUIRE(wait_for([&] { return asked == 1; }, 3000));
+    CHECK(s.cli({"--upload", "game.self:/dev_hdd0/x"}).code == 0);
+    CHECK(other.heard == QStringList{"ours dropped", "other transfer"});
+    CHECK(s.cli({"--download", "/dev_hdd0/x:x"}).code == 0);
+    CHECK(s.cli({"--upload", "game.self:/dev_hdd0/x"}).code == 0);
+    CHECK(asked == 4);
+}
+
+TEST_CASE("a transfer that nobody asked for is not taken for another one", "[cli]") {
+    opentm::tm_ui::request_log log;
+    log.asking = 5;
+    log.transfer_sent(1, 1);
+    CHECK(log.transfer_accepted(1).isEmpty());
+    CHECK(log.transfer_ended(77) == log.nobody);
+    log.transfer_sent(2, 2, log.nobody);
+    CHECK(log.transfer_accepted(2) == QList<quint64>{5});
+    CHECK(log.transfer_ended(0) == log.nobody);
+    CHECK(log.transfer_ended(0) == log.nobody);
 }
 
 TEST_CASE("two programs can list folders at the same time", "[cli]") {

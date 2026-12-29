@@ -135,7 +135,7 @@ void file_explorer_controller::list_directory(const QString& path) {
         const auto xfer_seq = session_->next_dbgshl_seq();
         const auto xfer = build_dfmp_frame(dfmp_op_cmd::file_operation, xfer_seq, xfer_body);
         if (connection_->send_frame(xfer)) {
-            session_->requests().transfer_sent(xfer_seq, 2);
+            session_->requests().transfer_sent(xfer_seq, 2, request_log::nobody);
             emit log_message(tr("    <- DFMP DA-init transfer (cmd=0x0020000F param_c=0x12, seq=0x%1, %2B body)").arg(xfer_seq, 8, 16, QChar('0')).arg(xfer_body.size()));
         }
         session_->mark_dbgshl_stream_open();

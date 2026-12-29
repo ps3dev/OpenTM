@@ -32,6 +32,7 @@ public:
     bool is_connected() const override;
     bool is_session_ready() const override;
     bool agent_is_up() const override { return session_.agent_is_up(); }
+    bool reply_is_ours() const override { return answered().isEmpty() || answered().contains(0); }
     QString peer_summary() const override;
     opentm::tm_core::tcp_connection::state connection_state() const override {
         return conn_.current_state();

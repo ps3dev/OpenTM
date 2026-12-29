@@ -95,6 +95,9 @@ public:
         opentm::tm_core::dbgp::user_memory_stat memory;
     };
 
+    // instead of a result of the console: it started another transfer, and dropped this one
+    static constexpr std::uint32_t transfer_dropped = 0xffffffffu;
+
     // While a reply is reported: whether this program asked for it. The session server sends the replies to all its clients.
     virtual bool reply_is_ours() const { return true; }
 
@@ -138,7 +141,7 @@ signals:
     void target_went_down(QString reason);
     void file_op_finished(QString op, quint32 status);
     void transfer_finished();
-    void transfer_failed(std::uint32_t result);
+    void transfer_failed(std::uint32_t result);   // or transfer_dropped
 
     void debug_memory_ready(quint64 address, QByteArray data);
     void debug_memory_read_failed(quint64 address, quint32 status);

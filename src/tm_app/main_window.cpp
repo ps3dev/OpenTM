@@ -285,6 +285,7 @@ void main_window::wire_slot_panels(target_slot* slot) {
     });
 
     connect(s, &session_api::transfer_finished, this, [this, slot] {
+        if (!slot->session->reply_is_ours()) return;
         if (!slot->pending_transfer.isEmpty()) {
             if (slot == active_) statusBar()->showMessage(slot->pending_transfer, 5000);
             slot->pending_transfer.clear();
@@ -295,6 +296,11 @@ void main_window::wire_slot_panels(target_slot* slot) {
         }
     });
     connect(s, &session_api::transfer_failed, this, [this, slot](std::uint32_t result) {
+        if (!slot->session->reply_is_ours()) return;
+        if (result == session_api::transfer_dropped) {   // what is pending can be the one that replaced it
+            if (slot == active_) statusBar()->showMessage(tr("The console dropped a transfer, because another one was started"), 8000);
+            return;
+        }
         slot->pending_transfer.clear();
         slot->refresh_after_transfer.clear();
         const auto msg = tr("Transfer failed (0x%1)").arg(result, 0, 16);

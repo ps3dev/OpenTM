@@ -175,8 +175,13 @@ void target_session::wire() {
     connect(&disp_, &frame_dispatcher::transfer_acked, this,
             [this](std::uint32_t seq, std::uint32_t result) {
         if (result == 0) {
-            session_.requests().transfer_accepted(seq);
             emit log_message(QStringLiteral("       >> transfer accepted (seq=0x%1)").arg(seq, 8, 16, QChar('0')));
+            for (const auto client : session_.requests().transfer_accepted(seq)) {
+                emit log_message(QStringLiteral("       !! the console dropped the transfer before it"));
+                if (client == request_log::nobody) continue;
+                const answer_to who(session_.requests(), {client});
+                emit transfer_failed(transfer_dropped);
+            }
             return;
         }
         emit log_message(QStringLiteral("       !! transfer refused, result=0x%1 (seq=0x%2)").arg(result, 0, 16).arg(seq, 8, 16, QChar('0')));

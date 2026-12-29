@@ -102,7 +102,7 @@ The consequence for a client: after one of these the target is **not** connected
 | `session_lost` | session reaped or connection dropped |
 | `connection_ended` | the connection is gone, and the server does not try to bring it back |
 | `file_op` | result of `fs.delete`, `fs.rename`, `fs.mkdir`, `fs.chmod` or `fs.utime` - `op`, `status` |
-| `transfer_finished` / `transfer_failed` | end of `fs.upload` or `fs.download` / it was refused - `result` |
+| `transfer_finished` / `transfer_failed` | end of `fs.upload` or `fs.download` / it was refused - `result`, or `0xffffffff` if the console dropped it. It does one transfer at a time: a new one, of any client, replaces the one before |
 | `debug_agent_ready` | the kit's debug agent came up |
 | `sdk_version` / `cp_version` | versions harvested during the handshake |
 | `directory` | reply to `fs.list` - `path`, `entries[]` |

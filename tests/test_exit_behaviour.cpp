@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <tm_launch/launch.h>
 #include <tm_server/rpc_server.h>
 #include <tm_session/server_usage.h>
 #include <tm_tray/owner_link.h>
@@ -9,7 +10,9 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 
+#include <chrono>
 #include <memory>
+#include <thread>
 
 using namespace opentm;
 using tm_ui::close_decision;
@@ -123,6 +126,38 @@ TEST_CASE("a missing and a silent server are told apart", "[exit]") {
     QTcpServer silent;
     REQUIRE(silent.listen(QHostAddress::LocalHost));
     CHECK(tm_ui::ask_server_usage(at(silent.serverPort()), 0, 300).st == server_usage::state::no_answer);
+}
+
+TEST_CASE("there is no session without a server", "[exit]") {
+    ensure_app();
+    QString err;
+    const std::unique_ptr<tm_ui::session_api> none(tm_ui::make_session(at(free_port()), nullptr, &err));
+    CHECK(none == nullptr);   // the debugger starts the server again then
+    CHECK_FALSE(err.isEmpty());
+
+    tm_server::rpc_server server;
+    const auto port = free_port();
+    REQUIRE(server.listen_tcp(port));
+    const std::unique_ptr<tm_ui::session_api> some(tm_ui::make_session(at(port), nullptr, &err));
+    CHECK(some != nullptr);
+}
+
+TEST_CASE("a server that needs a moment to listen is waited for", "[exit]") {
+    ensure_app();
+    const auto port = free_port();
+    CHECK_FALSE(tm_launch::wait_until_listening(port, 200));
+
+    bool listens = false;
+    std::thread late([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        QTcpServer s;
+        listens = s.listen(QHostAddress::LocalHost, port);
+        std::this_thread::sleep_for(std::chrono::milliseconds(700));
+    });
+    const bool found = tm_launch::wait_until_listening(port, 5000);
+    late.join();
+    CHECK(listens);
+    CHECK(found);
 }
 
 TEST_CASE("what closing the window does", "[exit]") {

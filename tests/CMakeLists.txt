@@ -42,6 +42,7 @@ set_target_properties(tm_core_tests PROPERTIES AUTOMOC ON)
 target_link_libraries(tm_core_tests PRIVATE
     tm_core
     tm_session
+    tm_launch
     Qt6::Core
     Qt6::Network
     Qt6::Gui

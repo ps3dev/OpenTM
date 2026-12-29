@@ -25,7 +25,9 @@ add_executable(tm_core_tests
     test_dcmp_codec.cpp
     test_host_path_policy.cpp
     test_remote_session.cpp
+    fake_dex.h
     test_load_after_reset.cpp
+    test_cli_shared.cpp
     test_tty_stream.cpp
     ${CMAKE_SOURCE_DIR}/src/tm_server/rpc_server.cpp
     ${CMAKE_SOURCE_DIR}/src/tm_server/rpc_server.h
@@ -57,6 +59,9 @@ target_link_libraries(tm_core_tests PRIVATE
 target_include_directories(tm_core_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/src
 )
+
+add_dependencies(tm_core_tests opentm_cli)
+target_compile_definitions(tm_core_tests PRIVATE OPENTM_CLI="$<TARGET_FILE:opentm_cli>")
 
 opentm_use_build_info(tm_core_tests)
 opentm_target_speedup(tm_core_tests GUI CATCH2)

@@ -45,7 +45,7 @@ QString sibling_executable(const QString& base_name) {
     return QStandardPaths::findExecutable(base_name);
 }
 
-bool ensure_supervisor(QString* err, int wait_ms) {
+bool ensure_supervisor(QString* err, int wait_ms, bool own_output) {
     if (!single_instance::request(QLatin1String(supervisor_socket), verb("status"), 800).isEmpty()) {
         return true;   // already up
     }
@@ -58,7 +58,15 @@ bool ensure_supervisor(QString* err, int wait_ms) {
         return false;
     }
 
-    if (!QProcess::startDetached(exe, {QStringLiteral("--no-gui")})) {
+    QProcess tray;
+    tray.setProgram(exe);
+    tray.setArguments({QStringLiteral("--no-gui")});
+    if (own_output) {
+        tray.setStandardInputFile(QProcess::nullDevice());
+        tray.setStandardOutputFile(QProcess::nullDevice());
+        tray.setStandardErrorFile(QProcess::nullDevice());
+    }
+    if (!tray.startDetached()) {
         if (err) *err = QStringLiteral("could not start %1").arg(exe);
         return false;
     }

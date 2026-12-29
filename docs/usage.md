@@ -59,6 +59,8 @@ On macOS `opentm_cli`, like `opentm_server` and `opentm_dbg`, is inside the app,
 
 `opentm_cli` opens its own connection, does what it is asked, and exits. It needs no server and leaves nothing running, which suits a build step or a CI job.
 
+With `--shared` it goes through the session server of the tray instead and starts both if needed. The connection stays there when it exits, so `opentm_app` and `opentm_dbg` can take it over. A program given to `--load` is then served from its own folder, unless `--serve` names one. The tray needs a desktop; without one, start `opentm_server --allow-mutating` and use `--server host:port`. `--target` takes a target stored in the target manager by its name, instead of `--host`.
+
 A post-build step that runs the thing you just compiled and reports whether it passed:
 
 ```sh
@@ -69,6 +71,14 @@ opentm_cli --host 192.0.2.10 --serve build \
 ```
 
 Nothing is copied to the console. `--serve` exposes a host directory as `/app_home/`, and a host-side path given to `--load` is rewritten to `/app_home/<name>`, so the console pulls the executable at load time and every run uses the current build.
+
+To use a program on the console like one on this computer, `--stdio` writes what it prints to stdout and stderr, and stays until it has ended:
+
+```sh
+opentm_cli --target PS3Dev --serve build --load build/game.self --stdio psl1ght --quiet > out.txt 2> err.txt
+```
+
+`psl1ght` or `sdk` says what the program is built with, because a PSL1GHT program uses the stream for its stdout that the SDK has for stderr. The messages of `opentm_cli` go to stderr, with `--quiet` only errors. Without `--load` it shows what is printed until Ctrl+C. The exit code is that of `opentm_cli`; the console does not report the one of the program.
 
 `--reset` combined with `--load` reboots first and holds the load until the debug agent is back, rather than firing it at a console on its way down.
 

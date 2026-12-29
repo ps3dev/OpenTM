@@ -38,16 +38,15 @@ The name of each file below says which commit it was built from. A system can be
         || gh release view "$TAG" >/dev/null
 fi
 
-# <build> <name> of what is there
-published="$(gh release view "$TAG" --json assets --jq \
-    '.assets[] | ((.label // "") | capture("build (?<n>[0-9]+)$").n) + " " + .name')"
-newest=0
-while read -r number name; do
-    if [[ -n "$number" ]] && (( number > newest )); then newest="$number"; fi
-done <<< "$published"
+# <build> <name> of each package that is there
+published() {
+    gh release view "$TAG" --json assets --jq \
+        '.assets[] | ((.label // "") | capture("build (?<n>[0-9]+)$").n) + " " + .name'
+}
 
+before="$(published)"
 for i in "${!FILES[@]}"; do
-    there="$(awk -v name="${NAMES[$i]}" '$2 == name { print $1 }' <<< "$published")"
+    there="$(awk -v name="${NAMES[$i]}" '$2 == name { print $1 }' <<< "$before")"
     if (( ${there:-0} > NUMBER )); then
         echo "${NAMES[$i]}: build $there is newer, keeping it"
         continue
@@ -58,8 +57,10 @@ for i in "${!FILES[@]}"; do
     echo "${NAMES[$i]}: ${LABELS[$i]}"
 done
 
-# The tag, and the source code that GitHub offers with it, follow the newest build.
-if (( NUMBER >= newest )); then
+# The tag, and the source code that GitHub offers with it, follow the newest
+# build. Look again: another system may have published a newer one meanwhile.
+newest="$(published | sort -n | tail -n 1 | cut -d ' ' -f 1)"
+if (( NUMBER >= ${newest:-0} )); then
     gh api -X PATCH "repos/$GH_REPO/git/refs/tags/$TAG" -f sha="$GITHUB_SHA" -F force=true --silent \
         || echo "::warning::The tag $TAG could not be moved to $GITHUB_SHA. The packages are up to date."
 fi

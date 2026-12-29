@@ -29,10 +29,15 @@ jobs:
     with:
       retention-days: 30
 
-  # One for each system, as macOS can wait for a runner for a long time.
+  # One for each system, as macOS can wait for a runner for a long time. Two
+  # builds must not publish the same system at once: the older one could have
+  # looked before the newer one was there, and then replace it.
   publish-linux:
     needs: linux
     runs-on: ubuntu-latest
+    concurrency:
+      group: publish-dev-linux
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
@@ -50,6 +55,9 @@ jobs:
   publish-windows:
     needs: windows
     runs-on: ubuntu-latest
+    concurrency:
+      group: publish-dev-windows
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
@@ -67,6 +75,9 @@ jobs:
   publish-macos:
     needs: macos
     runs-on: ubuntu-latest
+    concurrency:
+      group: publish-dev-macos
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:

@@ -1,9 +1,9 @@
 // opentm_cli - one-shot DECI3 driver.
 //
-//   opentm_cli --host 192.0.2.11 --type dex --ls /dev_hdd0/
-//   opentm_cli --host 192.0.2.10 --serve C:/work/build --load build/foo.self
+//   opentm_cli --target 192.0.2.11 --type dex --ls /dev_hdd0/
+//   opentm_cli --target 192.0.2.10 --serve C:/work/build --load build/foo.self
 //   opentm_cli --target PS3Dev --load build/foo.self
-//   opentm_cli --host 192.0.2.10 --power-on --wait-agent --load build/foo.self
+//   opentm_cli --target 192.0.2.10 --power-on --wait-agent --load build/foo.self
 //              --pass-on "RESULT: OK" --fail-on "ASSERT"
 //
 // The exit code reports the operation, not the connection:
@@ -19,6 +19,7 @@
 #include <tm_session/app_settings.h>
 #include <tm_session/find_target.h>
 #include <tm_session/remote_session.h>
+#include <tm_session/server_usage.h>
 #include <tm_session/stored_targets.h>
 #include <tm_session/target_address.h>
 #include <tm_session/target_session.h>
@@ -38,6 +39,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHostAddress>
 #include <QHostInfo>
 #include <QRegularExpression>
 #include <QTextStream>
@@ -77,6 +79,17 @@ bool split_pair(const QString& text, QString* left, QString* right, bool host_is
     return !left->isEmpty();
 }
 
+QList<QHostAddress> addresses_of(const QString& host) {
+    const QHostAddress literal(host);
+    return literal.isNull() ? QHostInfo::fromName(host).addresses() : QList<QHostAddress>{literal};
+}
+
+bool same_host(const QString& a, const QString& b) {
+    const auto of_b = addresses_of(b);
+    for (const auto& one : addresses_of(a)) if (of_b.contains(one)) return true;
+    return false;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -97,11 +110,11 @@ int main(int argc, char** argv) {
         "at the end."));
     p.addHelpOption();
 
-    const QCommandLineOption o_host({"H", "host"}, "Target IP or hostname.", "host");
-    const QCommandLineOption o_target("target", "Target stored in the target manager, by name or address; instead of --host.", "name");
-    const QCommandLineOption o_server("server", "Use the session server at this address, instead of the one of the tray if that runs.", "host:port");
-    const QCommandLineOption o_port({"P", "port"}, "TCP port (default: per type).", "port");
-    const QCommandLineOption o_type({"t", "type"}, "decr | dex (default decr).", "type", "decr");
+    QCommandLineOption o_host({"H", "host"}, "Deprecated, use --target.", "host");
+    o_host.setFlags(QCommandLineOption::HiddenFromHelp);
+    const QCommandLineOption o_target("target", "Console to use: the name of a target stored in the target manager, or an address with an optional port.", "name|host[:port]");
+    const QCommandLineOption o_port({"P", "port"}, "TCP port. Defaults to the one of the stored target, or the type's usual port.", "port");
+    const QCommandLineOption o_type({"t", "type"}, "decr | dex. Defaults to the one of the stored target, or the one the port is usual for, or decr.", "type", "decr");
     const QCommandLineOption o_serve("serve", "Host dir exposed as /app_home/.", "dir");
 
     const QCommandLineOption o_power_on("power-on", "Power the target on.");
@@ -142,7 +155,7 @@ int main(int argc, char** argv) {
     const QCommandLineOption o_linger("linger", "Keep reading N seconds after the last reply (default 5).", "sec", "5");
     const QCommandLineOption o_quiet("quiet", "Suppress per-frame wire lines. With --stdio, all messages but errors.");
 
-    for (const auto& opt : {o_host, o_target, o_server, o_port, o_type, o_serve, o_power_on, o_power_off, o_force, o_reset, o_wol, o_mac, o_wait, o_ls, o_load, o_install, o_ps, o_upload, o_download, o_mkdir, o_rm, o_mv, o_chmod, o_touch, o_sref, o_scommit, o_sapply, o_pass, o_fail, o_tty_out, o_stdio, o_timeout, o_run_timeout, o_linger, o_quiet}) {
+    for (const auto& opt : {o_host, o_target, o_port, o_type, o_serve, o_power_on, o_power_off, o_force, o_reset, o_wol, o_mac, o_wait, o_ls, o_load, o_install, o_ps, o_upload, o_download, o_mkdir, o_rm, o_mv, o_chmod, o_touch, o_sref, o_scommit, o_sapply, o_pass, o_fail, o_tty_out, o_stdio, o_timeout, o_run_timeout, o_linger, o_quiet}) {
         p.addOption(opt);
     }
     p.process(app);
@@ -155,7 +168,7 @@ int main(int argc, char** argv) {
         return exit_usage;
     }
     if (p.isSet(o_host) == p.isSet(o_target)) {
-        out() << (p.isSet(o_host) ? "error: use either --host or --target" : "error: --host or --target is required") << Qt::endl;
+        out() << (p.isSet(o_host) ? "error: --host is the old name of --target, use only one" : "error: --target is required") << Qt::endl;
         return exit_usage;
     }
     const QString type_s = p.value(o_type).toLower();
@@ -167,22 +180,12 @@ int main(int argc, char** argv) {
     const auto given_type = type_s == QLatin1String("dex") ? opentm::tm_core::target_type::cfw_dex : opentm::tm_core::target_type::decr_tcp;
 
     // a console takes one connection; if there is a session server, it is the one to have it
-    QString server_host = QStringLiteral("127.0.0.1");
-    quint16 server_port = 0;
-    if (p.isSet(o_server)) {
-        const auto address = parse_target_address(p.value(o_server));
-        if (!address) {
-            out() << "error: --server wants HOST:PORT" << Qt::endl;
-            return exit_usage;
-        }
-        server_host = address->host;
-        server_port = address->port != 0 ? address->port : 4300;
-    } else {
-        server_port = opentm::tm_launch::running_server();
-    }
-    const bool shared = server_port != 0;
+    session_backend server;
+    server.port = opentm::tm_launch::running_server();
+    const bool shared = server.port != 0;
+    if (shared) server.k = session_backend::kind::remote_tcp;
 
-    target_record rec;
+    target_choice wanted;
     if (p.isSet(o_target)) {
         target_query query{p.value(o_target)};
         if (p.isSet(o_port)) {
@@ -195,18 +198,32 @@ int main(int argc, char** argv) {
         }
         if (p.isSet(o_type)) query.type = given_type;
         auto settings = app_settings();
-        const auto found = find_target(attachable_targets(settings), query, [](const QString& host) { return QHostInfo::fromName(host).error() == QHostInfo::NoError; });
-        if (!found.target) {
-            out() << "error: " << found.error << Qt::endl;
+        wanted = find_target(attachable_targets(settings), query, [](const QString& host) { return QHostInfo::fromName(host).error() == QHostInfo::NoError; });
+        if (!wanted.target) {
+            out() << "error: " << wanted.error << Qt::endl;
             return exit_usage;
         }
-        rec = *found.target;
     } else {
-        rec.name = QStringLiteral("cli");
-        rec.type = given_type;
-        rec.host = p.value(o_host);
-        rec.port = p.isSet(o_port) ? static_cast<quint16>(p.value(o_port).toUShort()) : opentm::tm_core::default_deci3_port(rec.type);
-        if (shared) rec.id = rec.name = format_target_address(rec.host, rec.port);   // others see it
+        QTextStream(stderr) << "note: --host is deprecated, use --target instead" << Qt::endl;
+        target_record r;
+        r.name = QStringLiteral("cli");
+        r.type = given_type;
+        r.host = p.value(o_host);
+        r.port = p.isSet(o_port) ? static_cast<quint16>(p.value(o_port).toUShort()) : opentm::tm_core::default_deci3_port(r.type);
+        if (shared) r.id = r.name = format_target_address(r.host, r.port);   // others see it
+        wanted = {r, {}, false, !p.isSet(o_port), !p.isSet(o_type)};
+    }
+    auto rec = *wanted.target;
+    if (shared) {
+        // the tray says it runs as soon as it is started, which can be before it listens
+        opentm::tm_launch::wait_until_listening(server.port, 5000);
+        if (const auto open = find_open_target(ask_server_usage(server, 0).open, wanted, same_host)) {
+            rec.id   = open->id;   // under another one the server would open it again
+            rec.name = open->name;
+            rec.host = open->host;
+            rec.port = open->port;
+            rec.type = open->type;
+        }
     }
     if (p.isSet(o_serve)) rec.file_server_dir = p.value(o_serve);
     if (p.isSet(o_mac))   rec.mac             = p.value(o_mac);
@@ -268,16 +285,15 @@ int main(int argc, char** argv) {
     std::unique_ptr<session_api> session;
     remote_session* remote = nullptr;
     if (shared) {
-        // the tray says it runs as soon as it is started, which can be before it listens
-        if (!p.isSet(o_server)) opentm::tm_launch::wait_until_listening(server_port, 5000);
+        const auto address = format_target_address(server.host, server.port);
         remote = new remote_session;
         session.reset(remote);
-        if (!remote->attach_tcp(server_host, server_port)) {
-            out() << "error: the session server at " << format_target_address(server_host, server_port) << " does not answer" << Qt::endl;
+        if (!remote->attach_tcp(server.host, server.port)) {
+            out() << "error: the session server at " << address << " does not answer" << Qt::endl;
             return exit_unreachable;
         }
         remote->keep_server_settings(true);
-        emit_line(QStringLiteral(">>> "), QStringLiteral("using the session server at %1, the console stays connected there").arg(format_target_address(server_host, server_port)));
+        emit_line(QStringLiteral(">>> "), QStringLiteral("using the session server at %1, the console stays connected there").arg(address));
     } else {
         emit_line(QStringLiteral(">>> "), QStringLiteral("no session server runs, connecting directly"));
         session = std::make_unique<target_session>();
@@ -492,7 +508,7 @@ int main(int argc, char** argv) {
         if (p.isSet(o_reset) && !reset_with_load) {
             emit_line(QStringLiteral(">>> "), QStringLiteral("reset"));
             // the server may not know how this target is to be reset
-            if (remote && p.isSet(o_target)) ts.reset_into(rec.reset_kind, rec.reset_mode); else ts.reset_current();
+            if (remote && wanted.stored) ts.reset_into(rec.reset_kind, rec.reset_mode); else ts.reset_current();
         }
         if (p.isSet(o_mkdir)) {
             emit_line(QStringLiteral(">>> "), QStringLiteral("mkdir %1").arg(p.value(o_mkdir)));
@@ -559,7 +575,7 @@ int main(int argc, char** argv) {
         if (p.isSet(o_load)) {
             load_options opts;
             opts.reset_target = reset_with_load;
-            if (remote && p.isSet(o_target)) {
+            if (remote && wanted.stored) {
                 opts.reset_kind = rec.reset_kind;
                 opts.reset_mode = rec.reset_mode;
             }

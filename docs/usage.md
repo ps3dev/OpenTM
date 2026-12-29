@@ -62,14 +62,14 @@ On macOS `opentm_cli`, like `opentm_server` and `opentm_dbg`, is inside the app,
 - If the session server of the tray runs, because `opentm_app` or `opentm_dbg` is open or was left in the background, it goes through that one. The console stays connected there when it exits, also if it was not connected before.
 - Otherwise it opens its own connection and closes it at the end. It starts no server and leaves nothing running, which suits a build step or a CI job. No other program can have the console meanwhile.
 
-`--server host:port` takes a server you started yourself with `opentm_server --allow-mutating`.
+`--target` is the name of a target stored in the target manager, or an address with an optional port, as for `opentm_dbg`. For an address, port and type come from the stored target if there is one, or from the session server if it has that console open; otherwise port 1000 means a DEX, and anything else a DECR on port 8530. `--port` and `--type` say it explicitly. `--host` is the old name of `--target` and will go away.
 
-A program given to `--load` is served from its own folder, unless `--serve` names one. `--target` takes a target stored in the target manager by its name, instead of `--host`.
+A program given to `--load` is served from its own folder, unless `--serve` names one.
 
 A post-build step that runs the thing you just compiled and reports whether it passed:
 
 ```sh
-opentm_cli --host 192.0.2.10 --serve build \
+opentm_cli --target 192.0.2.10 --serve build \
            --reset --load build/game.self \
            --pass-on "RESULT: OK" --fail-on "ASSERT|FATAL" \
            --tty-out run.log

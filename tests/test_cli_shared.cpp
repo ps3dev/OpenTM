@@ -18,6 +18,8 @@
 #include <QProcessEnvironment>
 #include <QTemporaryDir>
 
+#include <optional>
+
 using fake::fake_dex;
 using fake::wait_for;
 
@@ -65,6 +67,7 @@ struct setup {
     opentm::tm_server::rpc_server server;
     quint16                       port = free_port();
     QTemporaryDir                 dir;
+    std::optional<fake_tray>      tray;
 
     setup() {
         console.answers_load = true;
@@ -74,13 +77,19 @@ struct setup {
         REQUIRE(f.open(QIODevice::WriteOnly));
     }
 
+    void run_tray(bool on) {
+        if (on && !tray) tray.emplace(true, port);
+        if (!on) tray.reset();
+    }
+
     // the server and the console run in this process, so it must not block
     result cli(const QStringList& more, bool shared = true) {
         QProcess p;
         p.setWorkingDirectory(dir.path());
         p.setProcessChannelMode(QProcess::MergedChannels);
-        QStringList args{"--host", "127.0.0.1", "--port", QString::number(console.port), "--type", "dex", "--quiet", "--linger", "0", "--timeout", "5", "--run-timeout", "2"};
-        if (shared) args << "--server" << QStringLiteral("127.0.0.1:%1").arg(port);
+        run_tray(shared);
+        QStringList args{"--quiet", "--linger", "0", "--timeout", "5", "--run-timeout", "2"};
+        if (!more.contains("--target") && !more.contains("--host")) args << "--target" << QStringLiteral("127.0.0.1:%1").arg(console.port) << "--type" << "dex";
         p.start(QStringLiteral(OPENTM_CLI), args + more);
         wait_for([&] { return p.state() == QProcess::NotRunning; }, 15000);
         return {p.exitStatus() == QProcess::NormalExit ? p.exitCode() : -1, QString::fromLocal8Bit(p.readAll())};
@@ -173,6 +182,37 @@ TEST_CASE("opentm_cli uses the session server of the tray if it runs", "[cli]") 
     }
 }
 
+TEST_CASE("opentm_cli takes port, type and address from the connection the server has", "[cli]") {
+    ensure_app();
+    setup s;
+    CHECK(s.cli({"--ps"}).code == 0);
+    REQUIRE(s.console.connections == 1);
+    auto more = GENERATE(QStringList{"--target", "127.0.0.1"}, QStringList{"--target", "localhost"}, QStringList{"--target", "127.0.0.1:PORT"},
+                         QStringList{"--target", "localhost:PORT", "--type", "dex"}, QStringList{"--host", "127.0.0.1"});
+    more.replaceInStrings("PORT", QString::number(s.console.port));   // another one each time
+    const auto r = s.cli(more + QStringList{"--load", "game.self"});
+    INFO(more.join(' ').toStdString() << "\n" << r.text.toStdString());
+    CHECK(r.code == 0);
+    CHECK(s.console.loads == 1);
+    CHECK(s.console.connections == 1);
+    CHECK(s.server.findChildren<opentm::tm_ui::target_session*>().size() == 1);
+}
+
+TEST_CASE("opentm_cli still takes --host", "[cli]") {
+    ensure_app();
+    setup s;
+    const QStringList host{"--host", "127.0.0.1", "--port", QString::number(s.console.port), "--type", "dex"};
+    const auto r = s.cli(host + QStringList{"--load", "game.self"}, GENERATE(false, true));
+    INFO(r.text.toStdString());
+    CHECK(r.code == 0);
+    CHECK(s.console.loads == 1);
+    CHECK(r.text.contains("--host is deprecated"));
+    CHECK(s.cli(host + QStringList{"--target", "a", "--ps"}).code == 1);
+    const auto help = s.cli({"--help"}).text;
+    CHECK(help.contains("--target <"));
+    CHECK_FALSE(help.contains("--host"));
+}
+
 TEST_CASE("opentm_cli finds the program the same way with and without a server", "[cli]") {
     ensure_app();
     setup s;
@@ -229,8 +269,8 @@ TEST_CASE("opentm_cli --stdio gives the program's stdout and stderr, until it en
     const bool shared = GENERATE(false, true);
     QProcess p;
     p.setWorkingDirectory(s.dir.path());
-    QStringList args{"--host", "127.0.0.1", "--port", QString::number(s.console.port), "--type", "dex", "--serve", ".", "--load", "/app_home/game.self", "--stdio", sdk ? "sdk" : "psl1ght", "--timeout", "5"};
-    if (shared) args << "--server" << QStringLiteral("127.0.0.1:%1").arg(s.port);
+    QStringList args{"--target", QStringLiteral("127.0.0.1:%1").arg(s.console.port), "--type", "dex", "--serve", ".", "--load", "/app_home/game.self", "--stdio", sdk ? "sdk" : "psl1ght", "--timeout", "5"};
+    s.run_tray(shared);
     p.start(QStringLiteral(OPENTM_CLI), args);
     REQUIRE(wait_for([&] { return s.console.loads > 0; }, 8000));
     wait_for([] { return false; }, 200);
@@ -252,7 +292,7 @@ TEST_CASE("opentm_cli --stdio ends with an error if the program cannot run", "[c
     ensure_app();
     setup s;
     QProcess p;
-    QStringList args{"--host", "127.0.0.1", "--port", QString::number(s.console.port), "--type", "dex", "--load", "/app_home/game.self", "--stdio", "psl1ght", "--quiet", "--timeout", "5"};
+    QStringList args{"--target", QStringLiteral("127.0.0.1:%1").arg(s.console.port), "--type", "dex", "--load", "/app_home/game.self", "--stdio", "psl1ght", "--quiet", "--timeout", "5"};
     SECTION("the connection is lost") {
         p.start(QStringLiteral(OPENTM_CLI), args);
         REQUIRE(wait_for([&] { return s.console.loads > 0; }, 8000));

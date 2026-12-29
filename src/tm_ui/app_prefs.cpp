@@ -1,5 +1,7 @@
 #include "app_prefs.h"
 
+#include <tm_session/app_settings.h>
+
 #include <QSettings>
 #include <QStandardPaths>
 
@@ -57,16 +59,17 @@ void set_auto_reconnect_enabled(bool on) { set_flag("ui/auto_reconnect", on); }
 bool auto_arp_enabled()                { return flag("ui/auto_arp", true); }
 void set_auto_arp_enabled(bool on)     { set_flag("ui/auto_arp", on); }
 
+// the debugger has no preferences of its own for this
 QString console_font_family() {
-    return QSettings().value(QLatin1String(kFontKey), QStringLiteral("Consolas")).toString();
+    return app_settings().value(QLatin1String(kFontKey), QStringLiteral("Consolas")).toString();
 }
 
 int console_font_point_size() {
-    return QSettings().value(QLatin1String(kFontSzKey), 10).toInt();
+    return app_settings().value(QLatin1String(kFontSzKey), 10).toInt();
 }
 
 void set_console_font(const QString& family, int point_size) {
-    QSettings s;
+    QSettings s = app_settings();
     s.setValue(QLatin1String(kFontKey), family);
     s.setValue(QLatin1String(kFontSzKey), point_size);
 }

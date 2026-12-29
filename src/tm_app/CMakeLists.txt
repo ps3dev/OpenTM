@@ -4,37 +4,18 @@ qt_add_executable(opentm_app
     main_window.h
     add_target_dialog.cpp
     add_target_dialog.h
-    ../tm_ui/about_dialog.cpp
-    ../tm_ui/about_dialog.h
-    ../tm_ui/find_dialog.cpp
-    ../tm_ui/find_dialog.h
     shortcut_settings_dialog.cpp
     shortcut_settings_dialog.h
     file_properties_dialog.cpp
     file_properties_dialog.h
     preferences_dialog.cpp
     preferences_dialog.h
-    ../tm_ui/app_style.cpp
-    ../tm_ui/app_style.h
-    ../tm_ui/app_prefs.cpp
-    ../tm_ui/app_prefs.h
-    ../tm_ui/close_question.cpp
-    ../tm_ui/close_question.h
-    ../tm_ui/window_layout.cpp
-    ../tm_ui/window_layout.h
-    ../tm_ui/icons.cpp
-    ../tm_ui/icons.h
-    ../tm_ui/save_text.cpp
-    ../tm_ui/save_text.h
     discovery_dialog.cpp
     discovery_dialog.h
-    ../tm_ui/load_executable_dialog.cpp
-    ../tm_ui/load_executable_dialog.h
     target_properties_dialog.cpp
     target_properties_dialog.h
     target_properties_xml.cpp
     target_properties_xml.h
-    ../tm_ui/tty_channel.h
 
     controllers/load_controller.cpp
     controllers/load_controller.h
@@ -49,15 +30,10 @@ qt_add_executable(opentm_app
     panels/wire_log_panel.h
     panels/cp_panel.cpp
     panels/cp_panel.h
-    ../tm_ui/panels/console_panel.cpp
-    ../tm_ui/panels/console_panel.h
-
-    ../tm_ui/icons.qrc
 )
 
 set_target_properties(opentm_app PROPERTIES
     AUTOMOC ON
-    AUTORCC ON
     AUTOUIC ON
     WIN32_EXECUTABLE TRUE
     MACOSX_BUNDLE TRUE
@@ -81,6 +57,7 @@ target_link_libraries(opentm_app
         tm_core
         tm_session
         tm_launch
+        tm_ui
         Qt6::Core
         Qt6::Network
         Qt6::Svg
@@ -91,7 +68,6 @@ target_include_directories(opentm_app PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/..
 )
 
-opentm_use_build_info(opentm_app)
 opentm_target_speedup(opentm_app NETWORK WIDGETS)
 
 if(WIN32)

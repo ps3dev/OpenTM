@@ -40,6 +40,26 @@ TEST_CASE("the stream of a program's output does not depend on its process id", 
     CHECK(core::tty_stream_name(static_cast<std::uint8_t>(stream)) == "PPU");
 }
 
+TEST_CASE("a character can come in two pieces", "[tty]") {
+    opentm::tm_ui::frame_dispatcher d;
+    QString    text, all;
+    QByteArray data;
+    QObject::connect(&d, &opentm::tm_ui::frame_dispatcher::tty_stream_text, [&](std::uint8_t, const QString& t, const QByteArray& b) { text += t; data += b; });
+    QObject::connect(&d, &opentm::tm_ui::frame_dispatcher::tty_text, [&](const QString& t) { all += t; });
+    d.on_frame_received(output(0x02010080, 1, "a\xc3"));
+    CHECK(text == "a");
+    d.on_frame_received(output(0x02020080, 1, "x"));   // another stream
+    d.on_frame_received(output(0x02010080, 1, "\xa4\xff."));
+    CHECK(text == QString::fromUtf8("ax\xc3\xa4\xef\xbf\xbd."));
+    CHECK(all == text);
+    CHECK(data == "a\xc3x\xa4\xff.");
+    d.on_frame_received(output(0x02010080, 1, "\xc3"));
+    d.forget_partial_text();
+    text.clear();
+    d.on_frame_received(output(0x02010080, 1, "b"));
+    CHECK(text == "b");
+}
+
 TEST_CASE("every tty channel has a stream with a name", "[tty]") {
     CHECK(core::tty_stream_name(core::tty_stream_of(0x02030080)) == "USER 1");
     CHECK(core::tty_stream_name(core::tty_stream_of(0x020f0080)) == "USER 13");

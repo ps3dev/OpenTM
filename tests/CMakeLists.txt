@@ -72,7 +72,10 @@ add_executable(tm_dbg_tests
     test_debugger_window.cpp
     test_console_panel.cpp
     test_icons.cpp
+    test_kernel_explorer.cpp
     qt_app.h
+    ${CMAKE_SOURCE_DIR}/src/tm_app/panels/kernel_explorer_panel.cpp
+    ${CMAKE_SOURCE_DIR}/src/tm_app/panels/kernel_explorer_panel.h
     ${CMAKE_SOURCE_DIR}/src/tm_dbg/debugger_window.cpp
     ${CMAKE_SOURCE_DIR}/src/tm_dbg/debugger_window.h
     ${CMAKE_SOURCE_DIR}/src/tm_dbg/debugger_panel.cpp

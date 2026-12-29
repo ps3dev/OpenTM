@@ -231,6 +231,7 @@ void main_window::wire_slot_panels(target_slot* slot) {
     auto* s = slot->session;
 
     connect(s, &session_api::debug_agent_ready, this, [this, slot] { on_debug_agent_ready(slot); });
+    connect(s, &session_api::session_joined, this, [this, slot] { on_debug_agent_ready(slot); });   // it may be up
 
     connect(s, &session_api::status_message, this, [this, slot](const QString& t) {
         if (target_panel_ && slot->row.isValid()) {
@@ -510,6 +511,7 @@ void main_window::wire_active_session() {
         if (status != 0) return;
         QTimer::singleShot(750, this, [this] {
             if (session_ && session_->is_session_ready()) {
+                if (active_) active_->kernel->rebuild_on_next_list();
                 session_->refresh_process_list();
             }
         });
@@ -1224,6 +1226,7 @@ void main_window::on_debug_agent_ready(target_slot* slot) {
         if (!slots_.values().contains(slot)) return;   // closed meanwhile
         if (!slot->session->is_session_ready()) return;
         slot->session->list_directory(slot->files->current_path());
+        slot->kernel->rebuild_on_next_list();
         slot->session->refresh_process_list();
     });
 }

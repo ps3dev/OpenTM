@@ -34,6 +34,8 @@ public:
     virtual void close_target() { disconnect_from_target(); }
     virtual bool is_connected() const = 0;
     virtual bool is_session_ready() const = 0;
+    // the console can tell this before the session is ready; false also if it did not tell
+    virtual bool agent_is_up() const = 0;
     virtual QString peer_summary() const = 0;        
     virtual opentm::tm_core::tcp_connection::state connection_state() const = 0;
     virtual void power_on() = 0;
@@ -59,6 +61,7 @@ public:
     // cp side: which logical partitions exist and their state.
     virtual void refresh_lpar_status() = 0;
     virtual void refresh_process_list() = 0;
+    virtual void check_processes() { refresh_process_list(); }   // the same, for asking again and again: not in the log
     virtual void refresh_threads(std::uint32_t pid) = 0;
     virtual void refresh_modules(std::uint32_t pid) = 0;
     virtual void refresh_mutexes(std::uint32_t pid) = 0;
@@ -92,16 +95,23 @@ public:
         opentm::tm_core::dbgp::user_memory_stat memory;
     };
 
+    // While a reply is reported: whether this program asked for it. The session server sends the replies to all its clients.
+    virtual bool reply_is_ours() const { return true; }
+
 signals:
     void log_message(QString line);
     void status_message(QString text);
     void wire_line(QString line);
     void tty_text(QString text);
-    void tty_stream_text(std::uint8_t stream, QString text);
+    // data is what the console sent; a character that is not complete yet is missing in text, which can be empty
+    void tty_stream_text(std::uint8_t stream, QString text, QByteArray data = {});
     void clear_console();
     void connection_state_changed(opentm::tm_core::tcp_connection::state s);
     void session_ready(std::uint16_t token, std::uint16_t sub_token);
     void session_invalidated();
+    void connection_ended();   // and nothing tries to bring it back
+    // the server had the session already, and does not know whether the debug agent is up
+    void session_joined();
     void debug_agent_ready();
     void boot_mode_changed(QString name);
     void error(QString message);

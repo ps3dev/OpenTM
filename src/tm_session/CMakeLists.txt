@@ -17,6 +17,7 @@ add_library(tm_session STATIC
     debug_controller.h
     tsmp_helpers.h
     session_api.h
+    request_log.h
     rpc_client.cpp
     rpc_client.h
     remote_session.cpp

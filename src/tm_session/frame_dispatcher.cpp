@@ -18,8 +18,12 @@ std::uint32_t be_u32_at(const std::vector<std::byte>& p, std::size_t off) {
     }
 }
 
-frame_dispatcher::frame_dispatcher(QObject* parent) : QObject(parent) {}
+frame_dispatcher::frame_dispatcher(QObject* parent) : QObject(parent) { forget_partial_text(); }
 frame_dispatcher::~frame_dispatcher() = default;
+
+void frame_dispatcher::forget_partial_text() {
+    for (auto& d : decoders_) d = QStringDecoder(QStringDecoder::Utf8);
+}
 
 void frame_dispatcher::on_frame_received(opentm::tm_core::deci3_frame f) {
     using namespace opentm::tm_core;
@@ -159,12 +163,12 @@ void frame_dispatcher::on_frame_received(opentm::tm_core::deci3_frame f) {
 
     if (f.category == 0x0200 && f.direction == deci3_direction::target_to_host && f.payload.size() >= 20 && be_u32_at(f.payload, 0) == dbgshl::cmd::install_package)
     {
-        emit install_reply(be_u32_at(f.payload, 16));
+        emit install_reply(be_u32_at(f.payload, 4), be_u32_at(f.payload, 16));
     }
 
     if (f.category == 0x0200 && f.payload.size() >= 20 && be_u32_at(f.payload, 0) == 0x80000004u)
     {
-        emit load_ext_reply(be_u32_at(f.payload, 16));
+        emit load_ext_reply(be_u32_at(f.payload, 4), be_u32_at(f.payload, 16));
     }
 
     // DFMP get_entries reply (TH cat=0x0200 cmd=0x8020000F).
@@ -183,7 +187,7 @@ void frame_dispatcher::on_frame_received(opentm::tm_core::deci3_frame f) {
         if (marker == 0x11 && take >= 16) {
             emit transfer_acked(seq, be_u32_at(f.payload, dfmp_header_size + 12));
         } else if (marker == 0x13) {
-            emit transfer_finished();
+            emit transfer_finished(take >= 24 ? be_u32_at(f.payload, dfmp_header_size + 20) : 0);
         } else if (marker == 0x09 || marker == 0x0b || marker == 0x0d
                    || marker == 0x17 || marker == 0x19) {
             // delete / mkdir / rename / chmod / utime all answer with sub-op + 1
@@ -196,9 +200,11 @@ void frame_dispatcher::on_frame_received(opentm::tm_core::deci3_frame f) {
     if (f.category == 0x0300 && (f.direction == deci3_direction::machine_to_host || f.direction == deci3_direction::target_to_host) && f.payload.size() >= 8 && be_u32_at(f.payload, 0) == 0)
     {
         const QByteArray text(reinterpret_cast<const char*>(f.payload.data() + 8), static_cast<int>(f.payload.size() - 8));
-        const QString decoded = QString::fromUtf8(text);
-        emit tty_text(decoded);
-        emit tty_stream_text(tty_stream_of(f.session_b), decoded);
+        const auto stream = tty_stream_of(f.session_b);
+        // a character can be split between two frames
+        const QString decoded = decoders_.at(stream).decode(text);
+        if (!decoded.isEmpty()) emit tty_text(decoded);
+        emit tty_stream_text(stream, decoded, text);
     }
     emit raw_frame(f);
 }

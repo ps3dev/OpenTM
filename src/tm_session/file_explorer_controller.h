@@ -47,9 +47,7 @@ private:
 
     opentm::tm_core::tcp_connection* connection_      = nullptr;
     session_controller*               session_         = nullptr;
-    QString                           pending_path_;
-    std::uint32_t                     open_seq_        = 0;
-    std::uint32_t                     list_seq_        = 0;
+    QHash<std::uint32_t, QString>     pending_lists_;   // path by request, as several clients can list at once
     QHash<std::uint32_t, QString>     pending_ops_;
     QString                           serving_dir_;
 };

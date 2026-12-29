@@ -28,6 +28,11 @@
 #include <tm_core/target_type.h>
 #include <tm_core/tty_stream.h>
 
+#ifdef Q_OS_WIN
+#include <fcntl.h>
+#include <io.h>
+#endif
+
 #include <csignal>
 #include <cstdio>
 
@@ -380,10 +385,14 @@ int main(int argc, char** argv) {
     });
 
     if (g_stdio) {
+#ifdef Q_OS_WIN
+        // or every line end of the program gets another "\r"
+        _setmode(_fileno(stdout), _O_BINARY);
+        _setmode(_fileno(stderr), _O_BINARY);
+#endif
         const auto kind = stdio_kind == QLatin1String("sdk") ? opentm::tm_core::tty_program::sdk : opentm::tm_core::tty_program::psl1ght;
-        QObject::connect(&ts, &session_api::tty_stream_text, [kind](std::uint8_t stream, const QString& text) {
+        QObject::connect(&ts, &session_api::tty_stream_text, [kind](std::uint8_t stream, const QString&, const QByteArray& bytes) {
             auto* to = opentm::tm_core::is_program_stdout(stream, kind) ? stdout : stderr;
-            const auto bytes = text.toUtf8();
             std::fwrite(bytes.constData(), 1, static_cast<std::size_t>(bytes.size()), to);
             std::fflush(to);
         });
@@ -394,7 +403,7 @@ int main(int argc, char** argv) {
     QTimer still_running;
     int    nothing_runs = 0;
     still_running.setInterval(1000);
-    QObject::connect(&still_running, &QTimer::timeout, [&] { ts.refresh_process_list(); });
+    QObject::connect(&still_running, &QTimer::timeout, [&] { ts.check_processes(); });
     if (follows) {
         QObject::connect(&ts, &session_api::process_list_ready, [&](const QList<session_api::process_summary>& running) {
             if (!still_running.isActive() || settled) return;
@@ -419,28 +428,33 @@ int main(int argc, char** argv) {
     }
 
     QObject::connect(&ts, &session_api::load_ext_reply, [&](std::uint32_t status) {
+        if (!ts.reply_is_ours()) return;   // of another program that uses the session server
         if (follows && status == 0 && owed.load > 0) still_running.start();
         emit_line(QStringLiteral(">>> "), QStringLiteral("load reply: lv2 status 0x%1").arg(status, 8, 16, QChar('0')));
         done_one(owed.load, status == 0 ? exit_ok : exit_refused);
     });
     QObject::connect(&ts, &session_api::install_reply, [&](std::uint32_t status) {
+        if (!ts.reply_is_ours()) return;
         emit_line(QStringLiteral(">>> "), QStringLiteral("install reply: lv2 status 0x%1").arg(status, 8, 16, QChar('0')));
         done_one(owed.install, status == 0 ? exit_ok : exit_refused);
     });
     QObject::connect(&ts, &session_api::file_op_finished, [&](QString op, quint32 status) {
+        if (!ts.reply_is_ours()) return;
         emit_line(QStringLiteral(">>> "), status == 0 ? QStringLiteral("%1 ok").arg(op) : QStringLiteral("%1 failed, status 0x%2").arg(op).arg(status, 8, 16, QChar('0')));
         done_one(owed.file_op, status == 0 ? exit_ok : exit_refused);
     });
     QObject::connect(&ts, &session_api::transfer_finished, [&]() {
-        if (owed.transfer <= 0) return;   // the agent's own settings push
+        if (owed.transfer <= 0 || !ts.reply_is_ours()) return;   // the agent's own settings push
         emit_line(QStringLiteral(">>> "), QStringLiteral("transfer complete"));
         done_one(owed.transfer, exit_ok);
     });
     QObject::connect(&ts, &session_api::transfer_failed, [&](std::uint32_t result) {
+        if (!ts.reply_is_ours()) return;
         emit_line(QStringLiteral("!!  "), QStringLiteral("transfer refused, result=0x%1").arg(result, 0, 16));
         done_one(owed.transfer, exit_refused);
     });
     QObject::connect(&ts, &session_api::directory_listed, [&](const QString& path, std::vector<opentm::tm_core::dfmp_file_entry> entries) {
+        if (!ts.reply_is_ours()) return;
         emit_line(QStringLiteral(">>> "), QStringLiteral("%1 -> %2 entries").arg(path).arg(static_cast<int>(entries.size())));
         for (const auto& e : entries) {
             emit_line(QStringLiteral("      "), QStringLiteral("%1%2  %3B").arg(QString::fromStdString(e.name), e.is_directory() ? QStringLiteral("/") : QString()).arg(e.size));
@@ -448,12 +462,20 @@ int main(int argc, char** argv) {
         done_one(owed.listing, exit_ok);
     });
     QObject::connect(&ts, &session_api::process_list_ready, [&](QList<session_api::process_summary> ps) {
+        if (!ts.reply_is_ours()) return;
         if (g_stdio && owed.ps <= 0) return;   // only looking whether the program still runs
         emit_line(QStringLiteral(">>> "), QStringLiteral("%1 process(es)").arg(ps.size()));
         for (const auto& s : ps) {
             emit_line(QStringLiteral("      "), QStringLiteral("pid 0x%1  %2").arg(s.pid, 8, 16, QChar('0')).arg(QString::fromStdString(s.info.self_path)));
         }
         done_one(owed.ps, exit_ok);
+    });
+
+    QObject::connect(&ts, &session_api::connection_ended, [&] {
+        if (settled || !acted || (!stays && pending_total() == 0)) return;
+        emit_line(QStringLiteral("!!  "), QStringLiteral("the connection to the console has ended"));
+        code = exit_unreachable;
+        quit_now();
     });
 
     if (remote) {
@@ -591,11 +613,11 @@ int main(int argc, char** argv) {
         emit_line(QStringLiteral(">>> "), QStringLiteral("session ready (token=0x%1 sub=0x%2)").arg(tok, 4, 16, QChar('0')).arg(sub, 4, 16, QChar('0')));
         if (code == exit_unreachable) code = exit_ok;
         run_power();
-        if (!p.isSet(o_wait)) run_actions();
+        if (!p.isSet(o_wait) || ts.agent_is_up()) run_actions();
     });
     QObject::connect(&ts, &session_api::debug_agent_ready, [&]() {
         emit_line(QStringLiteral(">>> "), QStringLiteral("debug agent ready"));
-        if (p.isSet(o_wait)) run_actions();
+        if (p.isSet(o_wait) && ts.is_session_ready()) run_actions();   // it can come before the session
     });
 
     const int timeout_s = p.value(o_timeout).toInt();

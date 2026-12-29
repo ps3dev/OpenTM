@@ -20,6 +20,8 @@
 #include <QRegularExpression>
 #include <QStringLiteral>
 
+#include <utility>
+
 namespace opentm::tm_ui {
 
 namespace {
@@ -91,7 +93,10 @@ void target_actions::resume_pending_load() {
     pending_load_.reset();
     pending_load_timeout_.stop();
     emit log_message(tr("    -- target is back: resuming load of %1").arg(p.path));
+    auto& asking = session_->requests().asking;
+    const auto before = std::exchange(asking, p.client);
     send_load_executable(p.path, p.opts);
+    asking = before;
 }
 
 bool target_actions::require_ready(const QString& action_label) {
@@ -281,6 +286,7 @@ void target_actions::send_load_executable(const QString& file, const load_option
         resumed.reset_target  = false;
         resumed.clear_streams = false;
         pending_load_ = pending_load{file, resumed};
+        pending_load_->client = session_->requests().asking;
         pending_load_timeout_.start();
         emit log_message(tr("    -- reset target requested by dialog"));
         emit log_message(tr("    -- load of %1 held until the debug agent is back").arg(file));
@@ -385,6 +391,7 @@ void target_actions::send_load_executable(const QString& file, const load_option
     const auto load_seq = session_->next_dbgshl_seq();
     const auto load_frame = build_dbgshl(0x00000004u, load_seq, body);
     if (connection_->send_frame(load_frame)) {
+        session_->requests().sent(load_seq);
         emit log_message(tr("    <- DBGSHL_CMD_LOAD_EXT (ucmd=0x00000004, seq=0x%1, body=%2B)").arg(load_seq, 8, 16, QChar('0')).arg(load_frame.payload.size()));
         emit status_message(tr("Sent LOAD_EXT - watch Wire Log for reply"));
     }
@@ -406,6 +413,7 @@ void target_actions::install_package(const QString& host_path) {
     const auto seq = session_->next_dbgshl_seq();
     if (connection_->send_frame(build_dbgshl(opentm::tm_core::dbgshl::cmd::install_package & ~opentm::tm_core::dbgshl::reply_bit, seq, body)))
     {
+        session_->requests().sent(seq);
         emit log_message(tr("    <- INSTALL_PACKAGE %1 (ucmd=0x00000802, seq=0x%2)").arg(wire_path).arg(seq, 8, 16, QChar('0')));
         emit status_message(tr("Installing %1...").arg(QFileInfo(host_path).fileName()));
     }
@@ -454,6 +462,7 @@ void target_actions::send_settings_apply(const QString& host_path, std::uint32_t
 
     const auto seq = session_->next_dbgshl_seq();
     if (connection_->send_frame(build_dbgshl(0x0020000Fu, seq, body))) {
+        session_->requests().transfer_sent(seq, id);
         emit log_message(tr("    <- XMB settings transfer (param_c=0x12, id=%1, ""%2B file, seq=0x%3)").arg(id).arg(file_size).arg(seq, 8, 16, QChar('0')));
         emit log_message(tr("       src=%1").arg(QString::fromUtf8(src)));
     }

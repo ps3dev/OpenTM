@@ -106,7 +106,7 @@ debugger_window::debugger_window(const session_backend& backend, const target_re
     // the console does not tell about the start of a program that is loaded without debugging
     if (startup_.attach_to) {
         look_again_ = new QTimer(this);
-        connect(look_again_, &QTimer::timeout, this, [this] { if (is_waiting()) session_->refresh_process_list(); });
+        connect(look_again_, &QTimer::timeout, this, [this] { if (is_waiting()) session_->check_processes(); });
         look_again_->start(look_again_ms);
     }
     if (backend_.k != session_backend::kind::in_process) {

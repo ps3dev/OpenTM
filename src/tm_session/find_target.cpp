@@ -79,6 +79,20 @@ target_choice find_target(const QList<target_record>& stored, const target_query
     return {r, {}, false, port == 0, !query.type};
 }
 
+target_choice only_target(const QList<target_record>& open, const QList<target_record>& stored) {
+    if (open.size() > 1) return {std::nullopt, QObject::tr("several consoles are open, choose one with --target:\n%1").arg(describe_targets(open))};
+    if (open.size() == 1) {
+        const auto& is = open.front();
+        for (const auto& r : stored) {
+            if (r.host.compare(is.host, Qt::CaseInsensitive) == 0 && r.port == is.port && r.type == is.type) return {r, {}, true};
+        }
+        return {is, {}, false};
+    }
+    if (stored.size() == 1) return {stored.front(), {}, true};
+    if (stored.isEmpty()) return {std::nullopt, QObject::tr("no target is stored in the target manager, use --target with the address of the console")};
+    return {std::nullopt, QObject::tr("several targets are stored, choose one with --target:\n%1").arg(describe_targets(stored))};
+}
+
 std::optional<target_record> find_open_target(const QList<target_record>& open, const target_choice& wanted, const std::function<bool(const QString& a, const QString& b)>& same_host) {
     if (!wanted.target) return std::nullopt;
     std::optional<target_record> found;

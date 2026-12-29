@@ -111,8 +111,9 @@ The consequence for a client: after one of these the target is **not** connected
 | `tty` | console output as it arrives |
 | `tty_stream` | the same, split by stream number - `stream`, `text`, and in `data` the bytes as the console sent them, in base64 |
 | `clear_console` | a load asked for the console to be cleared |
-| `load_reply` / `install_reply` | LV2 status of a load or install |
+| `load_reply` / `install_reply` | LV2 status of a load or install; `load_reply` also has the `pid` of the program, 0 if it was refused |
 | `install_progress` / `install_finished` | percent, then the install path |
+| `process_ended` | a program has ended - `pid`, `killed`, `exit_code`. It comes for every program, while `processes` only has those that are fake-signed; for the others `exit_code` is always 0 |
 | `debug_process` | the debugger looks at another process - `pid` |
 | `debug_memory` / `debug_memory_failed` | reply to `debug.read_memory` - `address`, `data` as hex, shorter if the end cannot be read / `status` |
 | `debug_memory_written` | reply to `debug.write_memory` - `address`, `status` |

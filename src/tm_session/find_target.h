@@ -30,6 +30,9 @@ struct target_choice {
 // a stored target as well. A single word that is neither needs known_host to be taken for an address.
 target_choice find_target(const QList<target_record>& stored, const target_query& query, const std::function<bool(const QString& host)>& known_host);
 
+// Without anything said about a target: the only console that is open on the session server, or else the only one stored.
+target_choice only_target(const QList<target_record>& open, const QList<target_record>& stored);
+
 // The connection the session server already has to the console that is wanted, if there is exactly one.
 // A guessed port or type does not have to fit.
 std::optional<target_record> find_open_target(const QList<target_record>& open, const target_choice& wanted, const std::function<bool(const QString& a, const QString& b)>& same_host);

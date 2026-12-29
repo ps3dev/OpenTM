@@ -563,6 +563,7 @@ std::optional<stop_event> parse_stop_event(const response& r) {
         if (p.size() >= 12) out.spu_thread = read_be_u32(p, 8);
         return out;
     }
+    if (out.reason == event_process_exit && p.size() >= 12) out.exit_code = read_be_u64(p, 4);
     if (!is_ppu_thread_stop(out.reason) || p.size() < 32) return out;
     if (out.reason == stop_reason_alignment) {
         // a status word and the accessed address come before the usual pair

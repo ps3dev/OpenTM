@@ -485,6 +485,8 @@ void remote_session::on_event(const QString& target, const QString& name, const 
         emit debug_running_changed(p.value("running").toBool());
     } else if (name == QLatin1String("debug_halted")) {
         emit debug_halt_finished(static_cast<quint32>(num(p.value("status"))));
+    } else if (name == QLatin1String("process_ended")) {
+        emit process_ended(static_cast<quint32>(num(p.value("pid"))), p.value("killed").toBool(), num(p.value("exit_code")));
     } else if (name == QLatin1String("debug_process")) {
         emit debug_process_changed(static_cast<quint32>(num(p.value("pid"))));
     } else if (name == QLatin1String("conn_state")) {
@@ -505,7 +507,7 @@ void remote_session::on_event(const QString& target, const QString& name, const 
         session_ready_ = agent_up_ = false;
         emit session_invalidated();
     } else if (name == QLatin1String("load_reply")) {
-        emit load_ext_reply(static_cast<std::uint32_t>(num(p.value("status"))));
+        emit load_ext_reply(static_cast<std::uint32_t>(num(p.value("status"))), static_cast<std::uint32_t>(num(p.value("pid"))));
     } else if (name == QLatin1String("file_op")) {
         emit file_op_finished(p.value("op").toString(), static_cast<quint32>(num(p.value("status"))));
     } else if (name == QLatin1String("protocol_rejected")) {

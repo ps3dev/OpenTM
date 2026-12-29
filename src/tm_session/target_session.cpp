@@ -107,6 +107,7 @@ void target_session::wire() {
     connect(&debug_, &debug_controller::thread_stopped,      this, &session_api::debug_thread_stopped);
     connect(&debug_, &debug_controller::running_changed,     this, &session_api::debug_running_changed);
     connect(&debug_, &debug_controller::halt_finished,       this, &session_api::debug_halt_finished);
+    connect(&debug_, &debug_controller::process_ended,       this, &session_api::process_ended);
     connect(&debug_, &debug_controller::process_changed,     this, &session_api::debug_process_changed);
     // a moment later: a new process does not have its details yet, and events can come in bursts
     process_list_timer_.setSingleShot(true);
@@ -201,9 +202,9 @@ void target_session::wire() {
             emit log_message(QStringLiteral("       %1 %2  detail=0x%3").arg(QString::fromStdString(e.name), -14).arg(QString::fromLatin1(opentm::tm_core::tsmp_lpar_state_name(e.status)), -8).arg(e.detail, 8, 16, QChar('0')));
         }
     });
-    connect(&disp_, &frame_dispatcher::load_ext_reply, this, [this](std::uint32_t seq, std::uint32_t status) {
+    connect(&disp_, &frame_dispatcher::load_ext_reply, this, [this](std::uint32_t seq, std::uint32_t status, std::uint32_t pid) {
         const answer_to who(session_.requests(), {session_.requests().take(seq)});
-        emit session_api::load_ext_reply(status);
+        emit session_api::load_ext_reply(status, pid);
     });
     connect(&disp_, &frame_dispatcher::install_progress,  this, &session_api::install_progress);
     connect(&disp_, &frame_dispatcher::install_finished,  this, &session_api::install_finished);

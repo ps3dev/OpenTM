@@ -10,9 +10,11 @@ holds sessions so several tools can drive one console at once.
 ![The OpenTM window connected to a DECR-1000A devkit, with the kernel explorer listing a running process's threads and modules, and TTY output in the console below](assets/app.png)
 
 ```sh
-# run what you just built on a devkit, and fail the build if it asserts
-opentm_cli --target 192.0.2.10 --serve build --reset --load build/game.self \
-           --pass-on "RESULT: OK" --fail-on "ASSERT|FATAL"
+# run what you just built on the console, with its output in this terminal
+opentm_cli build/game.self arg1 arg2
+
+# the same as a build step that fails if it asserts
+opentm_cli --target 192.0.2.10 --reset --pass-on "RESULT: OK" --fail-on "ASSERT|FATAL" build/game.self
 ```
 
 ## Status

@@ -27,6 +27,11 @@
 
 #include <optional>
 
+#ifdef Q_OS_UNIX
+#include <csignal>
+#include <sys/types.h>
+#endif
+
 using fake::fake_dex;
 using fake::wait_for;
 
@@ -218,6 +223,11 @@ TEST_CASE("opentm_cli still takes --host", "[cli]") {
     const auto help = s.cli({"--help"}).text;
     CHECK(help.contains("--target <"));
     CHECK_FALSE(help.contains("--host"));
+    CHECK(help.indexOf("--replace") < help.indexOf("Other actions"));
+    CHECK(help.indexOf("--upload <") > help.indexOf("Other actions"));
+    CHECK(help.count("--serve <") == 1);
+    CHECK_FALSE(help.contains("--load"));
+    CHECK(r.text.contains("--load is deprecated"));
 }
 
 TEST_CASE("opentm_cli finds the program the same way with and without a server", "[cli]") {
@@ -269,58 +279,370 @@ TEST_CASE("a client of the server hears about file operations and refused protoc
     CHECK(wait_for([&] { return heard == "200 DBGP 2"; }, 3000));
 }
 
-TEST_CASE("opentm_cli --stdio gives the program's stdout and stderr, until it ends", "[cli]") {
+namespace {
+
+struct running_cli {
+    QProcess p;
+
+    running_cli(setup& s, const QStringList& args, bool shared) {
+        s.run_tray(shared);
+        p.setWorkingDirectory(s.dir.path());
+        p.start(QStringLiteral(OPENTM_CLI), QStringList{"--target", QStringLiteral("127.0.0.1:%1").arg(s.console.port), "--type", "dex", "--timeout", "5"} + args);
+    }
+    ~running_cli() { p.kill(); p.waitForFinished(2000); }
+    bool ends(int ms = 8000) { return wait_for([&] { return p.state() == QProcess::NotRunning; }, ms); }
+};
+
+bool runs(setup& s) { return wait_for([&] { return s.console.program_runs && s.console.loads > 0; }, 8000) && !wait_for([] { return false; }, 300); }
+
+} // namespace
+
+TEST_CASE("opentm_cli runs a program like one of this computer", "[cli]") {
     ensure_app();
     setup s;
-    const bool sdk    = GENERATE(false, true);
-    const bool shared = GENERATE(false, true);
-    QProcess p;
-    p.setWorkingDirectory(s.dir.path());
-    QStringList args{"--target", QStringLiteral("127.0.0.1:%1").arg(s.console.port), "--type", "dex", "--serve", ".", "--load", "/app_home/game.self", "--stdio", sdk ? "sdk" : "psl1ght", "--timeout", "5"};
-    s.run_tray(shared);
-    p.start(QStringLiteral(OPENTM_CLI), args);
-    REQUIRE(wait_for([&] { return s.console.loads > 0; }, 8000));
-    wait_for([] { return false; }, 200);
-    s.console.prints(sdk ? 0 : 1, "out 1\nno end ");
-    s.console.prints(sdk ? 1 : 2, "err\n");
-    s.console.prints(sdk ? 0 : 1, "of line\n  \xc3");
-    s.console.prints(sdk ? 0 : 1, "\xa4 \xff\n");   // as it is, also if it is no text
-    CHECK_FALSE(wait_for([&] { return p.state() == QProcess::NotRunning; }, 2500));   // it still runs
+    const bool shared  = GENERATE(false, true);
+    const bool verbose = GENERATE(false, true);
+    QStringList args{"game.self", "one", "--ls", "", "-x y"};
+    if (verbose) args.prepend("--verbose");
+    running_cli cli(s, args, shared);
+    REQUIRE(runs(s));
+    CHECK(bytes(s.console.last_load).contains(QByteArray("/app_home/game.self\0\0\0\0\4one\0--ls\0\0-x y\0", 39)));
+    s.console.prints(0, "agent\n");
+    s.console.prints(1, "out\n\xff");
+    s.console.prints(2, "err\n");
+    CHECK_FALSE(cli.ends(1500));
     s.console.program_runs = false;
-    REQUIRE(wait_for([&] { return p.state() == QProcess::NotRunning; }, 8000));
-    const auto err = p.readAllStandardError();
+    s.console.prints(1, "last");
+    REQUIRE(cli.ends());
+    const auto err = cli.p.readAllStandardError();
     INFO(err.toStdString());
-    CHECK(p.exitCode() == 0);
-    CHECK(p.readAllStandardOutput() == "out 1\nno end of line\n  \xc3\xa4 \xff\n");
-    CHECK(err.contains("err"));
-    CHECK(err.contains("the program has ended"));
+    CHECK(cli.p.exitCode() == 0);
+    CHECK(cli.p.readAllStandardOutput() == "out\n\xfflast");
+    if (verbose) CHECK((err.contains("agent\n") && err.contains("err\n") && err.contains("the program has ended")));
+    else CHECK(err == "err\n");
+    CHECK(s.console.kills == 0);
 }
 
-TEST_CASE("opentm_cli --stdio ends with an error if the program cannot run", "[cli]") {
+TEST_CASE("opentm_cli does not disturb a program that runs, unless told to", "[cli]") {
     ensure_app();
     setup s;
-    QProcess p;
-    QStringList args{"--target", QStringLiteral("127.0.0.1:%1").arg(s.console.port), "--type", "dex", "--load", "/app_home/game.self", "--stdio", "psl1ght", "--quiet", "--timeout", "5"};
-    SECTION("the connection is lost") {
-        p.start(QStringLiteral(OPENTM_CLI), args);
-        REQUIRE(wait_for([&] { return s.console.loads > 0; }, 8000));
-        wait_for([] { return false; }, 300);
-        s.console.server.close();
-        s.console.sock->disconnectFromHost();
-        CHECK(wait_for([&] { return p.state() == QProcess::NotRunning; }, 8000));
-        CHECK(p.exitCode() == 2);
-        CHECK(p.readAllStandardError().contains("lost the connection"));
+    s.console.one_at_a_time = true;
+    s.console.program_runs  = true;
+    const bool shared = GENERATE(false, true);
+    SECTION("not told") {
+        running_cli cli(s, {"game.self"}, shared);
+        REQUIRE(cli.ends());
+        CHECK(cli.p.exitCode() == 4);
+        CHECK(cli.p.readAllStandardError().contains("/app_home/running.self is running on the console. Use --replace"));
+        CHECK(s.console.loads == 0);
+        CHECK(s.console.kills == 0);
     }
-    SECTION("wrong value") {
-        args.replace(args.indexOf("psl1ght"), "x");
-        p.start(QStringLiteral(OPENTM_CLI), args);
-        CHECK(p.waitForFinished(8000));
-        CHECK(p.exitCode() == 1);
+    SECTION("told") {
+        running_cli cli(s, {"--replace", "game.self"}, shared);
+        REQUIRE(runs(s));
+        CHECK(s.console.kills == 1);
+        s.console.program_runs = false;
+        REQUIRE(cli.ends());
+        CHECK(cli.p.exitCode() == 0);
+        CHECK(s.console.kills == 1);
     }
-    CHECK(p.readAllStandardOutput().isEmpty());
-    p.kill();
-    p.waitForFinished(2000);
 }
+
+TEST_CASE("opentm_cli restarts the console and then runs the program", "[cli]") {
+    ensure_app();
+    setup s;
+    s.console.agent_first  = true;
+    s.console.program_runs = true;
+    running_cli cli(s, {"--reset", "game.self"}, GENERATE(false, true));
+    REQUIRE(wait_for([&] { return s.console.loads > 0; }, 15000));
+    CHECK(s.console.resets == 1);
+    CHECK(s.console.loads_before_reset == 0);
+    wait_for([] { return false; }, 300);
+    s.console.program_runs = false;
+    REQUIRE(cli.ends());
+    CHECK(cli.p.exitCode() == 0);
+}
+
+TEST_CASE("opentm_cli ends the program with the command", "[cli]") {
+    ensure_app();
+    setup s;
+    const bool shared = GENERATE(false, true);
+    SECTION("the output matches") {
+        const bool good = GENERATE(false, true);
+        running_cli cli(s, {"--pass-on", "GOOD", "--fail-on", "BAD", "game.self"}, shared);
+        REQUIRE(runs(s));
+        s.console.prints(1, good ? "GOOD\n" : "BAD\n");
+        REQUIRE(cli.ends());
+        CHECK(cli.p.exitCode() == (good ? 0 : 5));
+        CHECK(s.console.kills == 1);
+    }
+    SECTION("the time is over") {
+        running_cli cli(s, {"--run-timeout", "1", "game.self"}, shared);
+        REQUIRE(cli.ends());
+        CHECK(cli.p.exitCode() == 3);
+        CHECK(s.console.kills == 1);
+    }
+#ifdef Q_OS_UNIX
+    SECTION("Ctrl+C") {
+        running_cli cli(s, {"game.self"}, shared);
+        REQUIRE(runs(s));
+        ::kill(static_cast<pid_t>(cli.p.processId()), SIGINT);
+        REQUIRE(cli.ends());
+        INFO(cli.p.readAllStandardError().toStdString());
+        CHECK(cli.p.exitCode() == 0);
+        CHECK(s.console.kills == 1);
+        CHECK_FALSE(s.console.program_runs);
+    }
+    SECTION("Ctrl+C before the load is answered") {
+        s.console.load_ms = 1500;
+        running_cli cli(s, {"game.self"}, shared);
+        REQUIRE(wait_for([&] { return s.console.loads > 0; }, 8000));
+        wait_for([] { return false; }, 200);
+        ::kill(static_cast<pid_t>(cli.p.processId()), SIGINT);
+        CHECK_FALSE(cli.ends(500));
+        REQUIRE(cli.ends());
+        CHECK(cli.p.exitCode() == 0);
+        CHECK(s.console.kills == 1);
+    }
+    SECTION("one Ctrl+C that arrives twice, as from timeout") {
+        running_cli cli(s, {"game.self"}, shared);
+        REQUIRE(runs(s));
+        ::kill(static_cast<pid_t>(cli.p.processId()), SIGINT);
+        wait_for([] { return false; }, 150);
+        ::kill(static_cast<pid_t>(cli.p.processId()), SIGINT);
+        REQUIRE(cli.ends());
+        CHECK(cli.p.exitCode() == 0);
+        CHECK(s.console.kills == 1);
+        CHECK_FALSE(s.console.program_runs);
+    }
+    SECTION("Ctrl+C twice") {
+        s.console.can_be_killed = false;
+        running_cli cli(s, {"game.self"}, shared);
+        REQUIRE(runs(s));
+        ::kill(static_cast<pid_t>(cli.p.processId()), SIGINT);
+        CHECK_FALSE(cli.ends(800));
+        ::kill(static_cast<pid_t>(cli.p.processId()), SIGINT);
+        REQUIRE(cli.ends(1000));
+        CHECK(cli.p.exitCode() == 3);
+    }
+#endif
+}
+
+TEST_CASE("opentm_cli notices the end of a program that the console does not list", "[cli]") {
+    ensure_app();
+    setup s;
+    s.console.lists_programs = false;
+    s.console.one_at_a_time  = true;
+    const bool shared = GENERATE(false, true);
+    SECTION("it ends by itself") {
+        running_cli cli(s, {"--verbose", "game.self"}, shared);
+        REQUIRE(runs(s));
+        CHECK_FALSE(cli.ends(2000));   // the empty list means nothing
+        s.console.program_ends(7);
+        s.console.prints(1, "last\n");
+        REQUIRE(cli.ends(1500));
+        CHECK(cli.p.exitCode() == 0);
+        CHECK(cli.p.readAllStandardOutput() == "last\n");
+        CHECK(cli.p.readAllStandardError().contains("exit code 7"));
+    }
+    SECTION("one runs already") {
+        s.console.program_runs = true;
+        running_cli cli(s, {"--replace", "game.self"}, shared);
+        REQUIRE(cli.ends());
+        CHECK(cli.p.exitCode() == 4);
+        CHECK(cli.p.readAllStandardError().contains("not fake-signed"));
+    }
+    SECTION("its test has passed") {
+        running_cli cli(s, {"--pass-on", "GOOD", "game.self"}, shared);
+        REQUIRE(runs(s));
+        s.console.prints(1, "GOOD\n");
+        REQUIRE(cli.ends(3000));
+        CHECK(cli.p.exitCode() == 0);
+        CHECK(cli.p.readAllStandardError().contains("the program still runs"));
+    }
+#ifdef Q_OS_UNIX
+    SECTION("Ctrl+C") {
+        REQUIRE(QFile::copy(s.dir.filePath("game.self"), s.dir.filePath("game.fake.self")));
+        running_cli cli(s, {"game.self"}, shared);
+        REQUIRE(runs(s));
+        ::kill(static_cast<pid_t>(cli.p.processId()), SIGINT);
+        REQUIRE(cli.ends(3000));
+        CHECK(cli.p.exitCode() == 4);
+        CHECK(cli.p.readAllStandardError().contains("game.fake.self"));
+    }
+#endif
+}
+
+TEST_CASE("opentm_cli does not leave while the console loads", "[cli]") {
+    ensure_app();
+    setup s;
+    s.console.load_ms = 2500;
+    const bool shared = GENERATE(false, true);
+    SECTION("the time is over") {
+        running_cli cli(s, {"--run-timeout", "1", "game.self"}, shared);
+        REQUIRE(wait_for([&] { return s.console.loads > 0; }, 8000));
+        CHECK_FALSE(cli.ends(2300));
+        REQUIRE(cli.ends());
+        CHECK(cli.p.exitCode() == 3);
+        CHECK(s.console.kills == 1);
+    }
+#ifdef Q_OS_UNIX
+    SECTION("Ctrl+C twice") {
+        running_cli cli(s, {"game.self"}, false);
+        REQUIRE(wait_for([&] { return s.console.loads > 0; }, 8000));
+        for (int i = 0; i < 2; ++i) {
+            wait_for([] { return false; }, 650);
+            ::kill(static_cast<pid_t>(cli.p.processId()), SIGINT);
+        }
+        CHECK_FALSE(cli.ends(500));
+        REQUIRE(cli.ends());
+        CHECK(cli.p.readAllStandardError().contains("still loads"));
+        CHECK(s.console.kills == 1);
+    }
+#endif
+}
+
+TEST_CASE("opentm_cli says if another one ends its program", "[cli]") {
+    ensure_app();
+    setup s;
+    running_cli cli(s, {"game.self"}, GENERATE(false, true));
+    REQUIRE(runs(s));
+    s.console.program_ends(0, true);
+    REQUIRE(cli.ends(1500));
+    CHECK(cli.p.exitCode() == 4);
+}
+
+TEST_CASE("opentm_cli does not end the program of someone else", "[cli]") {
+    ensure_app();
+    setup s;
+    running_cli cli(s, {"game.self"}, true);
+    REQUIRE(runs(s));
+    auto* there = s.server.findChild<opentm::tm_ui::target_session*>();
+    REQUIRE(there);
+    there->load_executable("/dev_hdd0/other.self", {});
+    REQUIRE(cli.ends());
+    CHECK(cli.p.exitCode() == 4);
+    CHECK(cli.p.readAllStandardError().contains("another program was loaded"));
+    CHECK(s.console.kills == 0);
+    CHECK(s.console.program_runs);
+}
+
+TEST_CASE("opentm_cli finds a program below the served folder", "[cli]") {
+    ensure_app();
+    setup s;
+    REQUIRE(QDir(s.dir.path()).mkpath("a/b"));
+    REQUIRE(QFile::copy(s.dir.filePath("game.self"), s.dir.filePath("a/b/deep.self")));
+    {
+        running_cli cli(s, {"--serve", "a", "a/b/deep.self"}, GENERATE(false, true));
+        REQUIRE(runs(s));
+        CHECK(bytes(s.console.last_load).contains("/app_home/b/deep.self"));
+        s.console.program_runs = false;
+        REQUIRE(cli.ends());
+        CHECK(cli.p.exitCode() == 0);
+    }
+    const auto bad = QList<QStringList>{{"--serve", "a", "game.self"}, {"none.self"}, {"--load", "game.self", "game.self"}, {"--replace"}, {"--replace", "--load", "game.self"}};
+    for (const auto& args : bad) {
+        INFO(args.join(' ').toStdString());
+        CHECK(s.cli(args).code == 1);
+    }
+    CHECK(s.console.loads == 1);
+}
+
+TEST_CASE("opentm_cli --stdio watches a program that runs", "[cli]") {
+    ensure_app();
+    setup s;
+    s.console.program_runs = true;
+    const bool shared = GENERATE(false, true);
+    running_cli cli(s, {"--stdio"}, shared);
+    REQUIRE(wait_for([&] { return s.console.agent_is_up; }, 8000));
+    wait_for([] { return false; }, 300);
+    s.console.prints(1, "out 1\nno end ");
+    s.console.prints(2, "err\n");
+    s.console.prints(1, "of line\n  \xc3");
+    s.console.prints(1, "\xa4 \xff\n");   // as it is, also if it is no text
+    CHECK_FALSE(cli.ends(500));
+#ifdef Q_OS_UNIX
+    ::kill(static_cast<pid_t>(cli.p.processId()), SIGINT);
+    REQUIRE(cli.ends());
+    CHECK(cli.p.exitCode() == 0);
+#endif
+    CHECK(cli.p.readAllStandardOutput() == "out 1\nno end of line\n  \xc3\xa4 \xff\n");
+    CHECK(cli.p.readAllStandardError().contains("err"));
+    CHECK(s.console.program_runs);
+    CHECK(s.console.kills == 0);
+    CHECK(s.cli({"--stdio", "--load", "game.self"}).code == 1);
+}
+
+TEST_CASE("opentm_cli ends with an error if the connection is lost", "[cli]") {
+    ensure_app();
+    setup s;
+    running_cli cli(s, {"game.self"}, false);
+    REQUIRE(runs(s));
+    s.console.server.close();
+    s.console.sock->disconnectFromHost();
+    REQUIRE(cli.ends());
+    CHECK(cli.p.exitCode() == 2);
+    CHECK(cli.p.readAllStandardError().contains("lost the connection"));
+    CHECK(cli.p.readAllStandardOutput().isEmpty());
+}
+
+TEST_CASE("opentm_cli --detach starts a program and leaves it running", "[cli]") {
+    ensure_app();
+    setup s;
+    s.console.one_at_a_time = true;
+    const bool shared = GENERATE(false, true);
+    QElapsedTimer t;
+    t.start();
+    {
+        running_cli cli(s, {"--detach", "game.self", "--one"}, shared);
+        REQUIRE(cli.ends());
+        INFO(cli.p.readAllStandardError().toStdString());
+        CHECK(cli.p.exitCode() == 0);
+        CHECK(cli.p.readAllStandardOutput().isEmpty());
+        CHECK(t.elapsed() < 4000);
+        CHECK(bytes(s.console.last_load).contains(QByteArray("game.self\0\0\0\0\1--one\0", 20)));
+    }
+    CHECK(s.console.program_runs);
+    CHECK(s.console.kills == 0);
+    {
+        running_cli cli(s, {"--detach", "game.self"}, shared);
+        REQUIRE(cli.ends());
+        CHECK(cli.p.exitCode() == 4);
+        CHECK(s.console.loads == 1);
+    }
+    CHECK(s.cli({"--detach"}).code == 1);
+    CHECK(s.cli({"--detach", "--pass-on", "x", "game.self"}).code == 1);
+}
+
+#ifdef Q_OS_UNIX
+TEST_CASE("opentm_cli ends the program if nobody reads its output any more", "[cli]") {
+    ensure_app();
+    setup s;
+    s.run_tray(GENERATE(false, true));
+    const QStringList args{"--target", QStringLiteral("127.0.0.1:%1").arg(s.console.port), "--type", "dex", "game.self"};
+    QProcess p;
+    p.setWorkingDirectory(s.dir.path());
+    const auto ends = [&] { return wait_for([&] { return p.state() == QProcess::NotRunning; }, 8000); };
+    SECTION("the reader is gone") {
+        p.start("/bin/sh", QStringList{"-c", "\"$0\" \"$@\" | head -n 1", QStringLiteral(OPENTM_CLI)} + args);
+        REQUIRE(runs(s));
+        s.console.prints(1, "first\n");
+        CHECK_FALSE(wait_for([] { return false; }, 300));
+        CHECK(s.console.program_runs);
+        s.console.prints(1, "more\n");
+        REQUIRE(ends());
+        CHECK(p.readAllStandardOutput() == "first\n");
+    }
+    SECTION("the terminal is closed") {
+        p.start(QStringLiteral(OPENTM_CLI), args);
+        REQUIRE(runs(s));
+        ::kill(static_cast<pid_t>(p.processId()), SIGHUP);
+        REQUIRE(ends());
+    }
+    CHECK(s.console.kills == 1);
+    CHECK_FALSE(s.console.program_runs);
+}
+#endif
 
 namespace {
 
@@ -523,7 +845,7 @@ TEST_CASE("opentm_cli --stdio ends when the connection does not come back", "[cl
     setup s;
     s.run_tray(true);
     QProcess p;
-    p.start(QStringLiteral(OPENTM_CLI), {"--target", QStringLiteral("127.0.0.1:%1").arg(s.console.port), "--type", "dex", "--stdio", "psl1ght"});
+    p.start(QStringLiteral(OPENTM_CLI), {"--target", QStringLiteral("127.0.0.1:%1").arg(s.console.port), "--type", "dex", "--stdio"});
     REQUIRE(wait_for([&] { return s.console.agent_is_up; }, 8000));
     CHECK_FALSE(wait_for([&] { return p.state() == QProcess::NotRunning; }, 500));
     s.server.findChild<opentm::tm_ui::target_session*>()->disconnect_from_target();
@@ -606,5 +928,45 @@ TEST_CASE("opentm_cli knows the targets of the target manager", "[cli]") {
     REQUIRE(p.waitForFinished(15000));
     CHECK(p.exitCode() == 1);
     CHECK(QString::fromLocal8Bit(p.readAllStandardOutput()).contains("PS3Dev  10.0.0.5:1000  DEX"));
+}
+
+TEST_CASE("opentm_cli needs no --target if there is only one", "[cli]") {
+    ensure_app();
+    setup s;
+    const QTemporaryDir home;
+    REQUIRE(QDir(home.path()).mkpath("OpenTM"));
+    const auto store = [&](int n) {
+        QFile f(home.filePath("OpenTM/OpenTM.conf"));
+        REQUIRE(f.open(QIODevice::WriteOnly));
+        f.write("[targets]\n");
+        for (int i = 1; i <= n; ++i) f.write(QStringLiteral("%1\\host=127.0.0.1\n%1\\id=t%1\n%1\\name=Kit%1\n%1\\port=%2\n%1\\type=PS3_DBG_DEX\n").arg(i).arg(i == 1 ? s.console.port : 1).toUtf8());
+        f.write(QStringLiteral("size=%1\n").arg(n).toUtf8());
+    };
+    const auto cli = [&](bool shared) {
+        s.run_tray(shared);
+        QProcess p;
+        auto env = QProcessEnvironment::systemEnvironment();
+        env.insert("XDG_CONFIG_HOME", home.path());
+        p.setProcessEnvironment(env);
+        p.setProcessChannelMode(QProcess::MergedChannels);
+        p.start(QStringLiteral(OPENTM_CLI), {"--quiet", "--linger", "0", "--timeout", "5", "--ps"});
+        wait_for([&] { return p.state() == QProcess::NotRunning; }, 15000);
+        return result{p.exitCode(), QString::fromLocal8Bit(p.readAll())};
+    };
+    const bool shared = GENERATE(false, true);
+    store(0);
+    CHECK(cli(shared).code == 1);
+    store(2);
+    const auto two = cli(shared);
+    CHECK(two.code == 1);
+    CHECK((two.text.contains("Kit1") && two.text.contains("Kit2")));
+    CHECK(s.console.connections == 0);
+    store(1);
+    CHECK(cli(shared).code == 0);
+    CHECK(s.console.connections == 1);
+    if (!shared) return;
+    store(2);   // one of them is open now
+    CHECK(cli(true).code == 0);
+    CHECK(s.console.connections == 1);
 }
 #endif

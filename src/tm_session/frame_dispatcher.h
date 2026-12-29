@@ -47,7 +47,7 @@ signals:
     void install_progress(int percent);
     void install_finished(QString installed_path);
     void install_reply(std::uint32_t seq, std::uint32_t lv2_status);
-    void load_ext_reply(std::uint32_t seq, std::uint32_t lv2_status);
+    void load_ext_reply(std::uint32_t seq, std::uint32_t lv2_status, std::uint32_t pid);
     void dfmp_get_entries_reply(std::uint32_t seq, QByteArray body);
     void dfmp_op_reply(std::uint32_t seq, std::uint32_t marker, std::uint32_t status);
     void tty_text(QString text);

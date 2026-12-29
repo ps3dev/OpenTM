@@ -5,7 +5,7 @@
 | | |
 |---|---|
 | `opentm_app` | the GUI |
-| `opentm_cli` | one-shot headless driver for scripting |
+| `opentm_cli` | runs a program on the console from the command line, and other one-shot actions for scripting |
 | `opentm_server` | holds console sessions so several clients can share them |
 | `opentm_tray` | tray icon supervisor; owns the server's lifetime |
 
@@ -64,28 +64,48 @@ On macOS `opentm_cli`, like `opentm_server` and `opentm_dbg`, is inside the app,
 
 `--target` is the name of a target stored in the target manager, or an address with an optional port, as for `opentm_dbg`. For an address, port and type come from the stored target if there is one, or from the session server if it has that console open; otherwise port 1000 means a DEX, and anything else a DECR on port 8530. `--port` and `--type` say it explicitly. `--host` is the old name of `--target` and will go away.
 
-A program given to `--load` is served from its own folder, unless `--serve` names one.
+### Running a program
+
+```sh
+opentm_cli build/game.fake.self arg1 "arg 2"
+opentm_cli --target PS3Dev --replace build/game.fake.self > out.txt 2> err.txt
+```
+
+This runs a program on the console like one on this computer:
+
+- Everything after the program goes to it as its arguments, also what starts with `-`. The options of `opentm_cli` come before it.
+- What the program writes to stdout and stderr goes to stdout and stderr of `opentm_cli`, byte for byte. Messages and what the console itself prints are hidden, only errors of `opentm_cli` go to stderr. `--verbose` shows all of it there.
+- It stays until the program has ended. Ctrl+C ends the program on the console as well, and so do `--pass-on`, `--fail-on` and `--run-timeout` when they end the command. A second Ctrl+C leaves at once; the program may still run then.
+- The console runs one program at a time. If there is one already, nothing is loaded and the exit code is 4. `--replace` ends it first, `--reset` restarts the console first.
+- Without `--target` it takes the only console that is open on the session server, or else the only one stored in the target manager.
+- The rules of PSL1GHT build two files. The console lists and ends only programs that are fake-signed, like `game.fake.self`. `game.self` runs as well, and `opentm_cli` notices when it ends, but Ctrl+C, `--pass-on`, `--fail-on`, `--run-timeout` and `--replace` cannot end it; then `opentm_cli` says so, and `--reset` is the way to get rid of it.
+- Exit code 0 means that the program was loaded and has ended. The console does not report the exit code of the program, so a test has to print its result, for `--pass-on` and `--fail-on`.
+
+Nothing is copied to the console. The folder the program is in is served as `/app_home/`, and the console reads it from there, so every run uses the current build. `--serve` serves another folder, which the program has to be in or below.
 
 A post-build step that runs the thing you just compiled and reports whether it passed:
 
 ```sh
-opentm_cli --target 192.0.2.10 --serve build \
-           --reset --load build/game.self \
+opentm_cli --target 192.0.2.10 --serve build --reset \
            --pass-on "RESULT: OK" --fail-on "ASSERT|FATAL" \
-           --tty-out run.log
+           --tty-out run.log build/game.self
 ```
 
-Nothing is copied to the console. `--serve` exposes a host directory as `/app_home/`, and a host-side path given to `--load` is rewritten to `/app_home/<name>`, so the console pulls the executable at load time and every run uses the current build.
+### Starting without staying, and watching
 
-To use a program on the console like one on this computer, `--stdio` writes what it prints to stdout and stderr, and stays until it has ended:
+`--detach` only starts the program and leaves it running, without its output:
 
 ```sh
-opentm_cli --target PS3Dev --serve build --load build/game.self --stdio psl1ght --quiet > out.txt 2> err.txt
+opentm_cli --detach build/game.self arg1
 ```
 
-`psl1ght` or `sdk` says what the program is built with, because a PSL1GHT program uses the stream for its stdout that the SDK has for stderr. The messages of `opentm_cli` go to stderr, with `--quiet` only errors. Without `--load` it shows what is printed until Ctrl+C, also after a restart of the console: a lost connection is tried again for some minutes (a console that is switched off is noticed after about 10 seconds), and if that fails it ends with exit code 2. The exit code is that of `opentm_cli`; the console does not report the one of the program.
+Exit code 0 means that it was loaded. A program that reads files from `/app_home/` later needs the session server to run, because without it nothing serves the folder once `opentm_cli` has ended.
 
-`--reset` combined with `--load` reboots first and holds the load until the debug agent is back, rather than firing it at a console on its way down.
+`--stdio` watches a program that runs already. It writes what the program prints to stdout and stderr until Ctrl+C, which leaves it running, and goes on after a restart of the console: a lost connection is tried again for some minutes (a console that is switched off is noticed after about 10 seconds), and if that fails it ends with exit code 2. Messages go to stderr, with `--quiet` only errors.
+
+`--load` is the old way to start a program and will go away.
+
+`--reset` together with a program reboots first and holds the load until the debug agent is back, rather than firing it at a console on its way down.
 
 The Reset button of the target manager and of the debugger has a drop-down with the type of reset and the mode the console comes up in. "Reset target" in the load dialog uses the same choice. The target manager keeps it per target, the debugger for itself.
 
@@ -115,7 +135,7 @@ A load that the console rejects exits 4, not 0. That is the difference between a
 
 | | |
 |---|---|
-| run | `--load SELF`, `--install PKG`, `--ps` |
+| run | `--detach`, `--stdio`, `--install PKG`, `--ps` |
 | files | `--ls PATH`, `--upload HOST:KIT`, `--download KIT:HOST`, `--mkdir PATH`, `--rm PATH`, `--mv FROM:TO`, `--chmod MODE:PATH`, `--touch PATH` |
 | power | `--power-on`, `--power-off [--force]`, `--reset`, `--wol --mac MAC` |
 | settings | `--settings-refresh`, `--settings-apply FILE`, `--settings-commit` |
@@ -126,7 +146,7 @@ A load that the console rejects exits 4, not 0. That is the difference between a
 them in, so one invocation can create a directory, upload into it and list the
 result.
 
-Power control does not need a debug session, the communications processor (DECR-1000 only) answers with the console off - so `--power-on --wait-agent --load ...` works from cold.
+Power control does not need a debug session, the communications processor (DECR-1000 only) answers with the console off - so `--power-on --wait-agent game.self` works from cold.
 
 ### Two traps
 

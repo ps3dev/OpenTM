@@ -1,5 +1,7 @@
 qt_add_executable(opentm_app
     main.cpp
+    already_running.cpp
+    already_running.h
     main_window.cpp
     main_window.h
     add_target_dialog.cpp

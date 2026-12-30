@@ -28,6 +28,8 @@ start_result ask_running_window(single_instance& instance, const QString& key, i
         box.setDefaultButton(again);
         box.exec();
         if (box.clickedButton() == end) {
+            // it can have recovered while the question was open, or be another one by now
+            if (!single_instance::request(key, "raise", 1000).isEmpty()) return start_result::shown;
             if (!single_instance::end_owner(key)) {
                 QMessageBox::warning(nullptr, QObject::tr("OpenTM"), QObject::tr("The running OpenTM could not be ended. End opentm_app yourself, and start it again."));
                 return start_result::cancelled;

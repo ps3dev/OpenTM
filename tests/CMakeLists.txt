@@ -81,6 +81,7 @@ opentm_use_build_info(tm_test_server)
 add_executable(tm_dbg_tests
     test_debugger_window.cpp
     test_one_debugger.cpp
+    test_window_layout.cpp
     fake_dex.h
     test_console_panel.cpp
     test_icons.cpp

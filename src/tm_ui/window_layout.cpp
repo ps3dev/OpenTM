@@ -1,11 +1,16 @@
 #include "window_layout.h"
 
+#include <QDataStream>
+#include <QDockWidget>
 #include <QEvent>
 #include <QGuiApplication>
 #include <QMainWindow>
+#include <QScreen>
 #include <QSettings>
 #include <QTimer>
 #include <QWindow>
+
+#include <algorithm>
 
 namespace opentm::tm_ui {
 
@@ -49,6 +54,30 @@ private:
 
 } // namespace
 
+QByteArray panes_onto_screens(QByteArray panes, const QStringList& names, const QList<QRect>& screens, QPoint instead) {
+    // from QDockAreaLayoutInfo::saveState(): a marker, the name, the flags, and the geometry if it floats
+    constexpr uchar widget_marker = 0xfb, floating = 0x02;
+    for (const auto& name : names) {
+        QByteArray start;
+        {
+            QDataStream out(&start, QIODevice::WriteOnly);
+            out.setVersion(QDataStream::Qt_5_0);
+            out << widget_marker << name;
+        }
+        const auto at = panes.indexOf(start);
+        const auto flags = at + start.size(), position = flags + 1;
+        if (name.isEmpty() || at < 0 || position + 8 > panes.size() || !(static_cast<uchar>(panes[flags]) & floating)) continue;
+
+        qint32 x = 0, y = 0;
+        QDataStream(panes.mid(position, 8)) >> x >> y;
+        if (std::any_of(screens.cbegin(), screens.cend(), [&](const QRect& s) { return s.contains(x, y); })) continue;
+        QByteArray moved;
+        QDataStream(&moved, QIODevice::WriteOnly) << qint32(instead.x()) << qint32(instead.y());
+        panes.replace(position, 8, moved);
+    }
+    return panes;
+}
+
 void window_layout::save(const QMainWindow& window) const {
     QSettings s;
     s.setValue(geometry_key, window.saveGeometry());
@@ -59,8 +88,18 @@ bool window_layout::restore(QMainWindow& window) const {
     const QSettings s;
     window.restoreGeometry(s.value(geometry_key).toByteArray());   // first: the panes share this size
     if (window.isMaximized() && QGuiApplication::platformName() == QLatin1String("xcb")) new maximize_when_open(window);
-    const auto panes = s.value(panes_key).toByteArray();
-    return panes.isEmpty() || window.restoreState(panes, version);
+    auto panes = s.value(panes_key).toByteArray();
+    if (panes.isEmpty()) return true;
+
+    // Qt 6.2 crashes if there are several screens and a floating pane was on none of them
+    QStringList names;
+    for (const auto* pane : window.findChildren<QDockWidget*>()) names << pane->objectName();
+    QList<QRect> screens;
+    for (const auto* screen : QGuiApplication::screens()) screens << screen->geometry();
+    if (const auto* main = QGuiApplication::primaryScreen()) {
+        panes = panes_onto_screens(panes, names, screens, main->availableGeometry().topLeft() + QPoint(40, 40));
+    }
+    return window.restoreState(panes, version);
 }
 
 } // namespace opentm::tm_ui

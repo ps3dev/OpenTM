@@ -1,6 +1,11 @@
 #pragma once
 
+#include <QByteArray>
+#include <QList>
+#include <QPoint>
+#include <QRect>
 #include <QString>
+#include <QStringList>
 
 class QMainWindow;
 
@@ -15,5 +20,9 @@ struct window_layout {
     void save(const QMainWindow& window) const;
     bool restore(QMainWindow& window) const;   // false if there are panes, but they do not fit
 };
+
+// What QMainWindow::saveState() gave, with the floating panes of these names that are on none of the screens moved to
+// "instead".
+QByteArray panes_onto_screens(QByteArray panes, const QStringList& names, const QList<QRect>& screens, QPoint instead);
 
 } // namespace opentm::tm_ui

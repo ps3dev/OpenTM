@@ -242,6 +242,7 @@ void remote_session::set_target(const target_record& r) {
         const auto type = target_type_string(r.type);
         params = {{"id", r.id}, {"name", r.name}, {"host", r.host}, {"port", r.port}, {"type", QString::fromLatin1(type.data(), static_cast<qsizetype>(type.size()))}};
         if (!r.file_server_dir.isEmpty()) params["serve_dir"] = r.file_server_dir;
+        if (serve_after_ && !r.file_server_dir.isEmpty()) params["serve_dir_after"] = *serve_after_;
     }
     const auto open = ++open_id_;
     rpc_.call(QStringLiteral("target.open"), params,
@@ -284,6 +285,11 @@ void remote_session::clear_target() {
 void remote_session::set_file_serving_dir(const QString& dir) {
     record_.file_server_dir = dir;
     send(QStringLiteral("target.serve_dir"), {{"dir", dir}});
+}
+
+void remote_session::keep_serving(std::function<void()> done) {
+    rpc_.call(QStringLiteral("target.serve_dir"), {{"target", handle_}, {"dir", record_.file_server_dir}},
+              [done = std::move(done)](bool, const QJsonObject&, const QString&) { done(); });
 }
 
 void remote_session::connect_to_target() {

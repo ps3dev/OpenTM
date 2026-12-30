@@ -5,6 +5,9 @@
 
 #include <QJsonObject>
 
+#include <functional>
+#include <optional>
+
 namespace opentm::tm_ui {
 
 class remote_session : public session_api {
@@ -15,6 +18,9 @@ public:
 
     // for a program without settings of its own: what the server has for the console stays as it is
     void keep_server_settings(bool on) { keep_server_settings_ = on; }
+    // and the folder of the target is served only until this disconnects; "after" is for a console that is not open yet
+    void serve_only_meanwhile(const QString& after) { serve_after_ = after; }
+    void keep_serving(std::function<void()> done);   // also afterwards, after all
 
     // For a debugger: connects only if no other one debugs the console, or takes it over from that one. Say it before connecting.
     // Goes on without an answer too, as a server from before this has none.
@@ -117,6 +123,7 @@ private:
     QString       handle_;   // server-side session key, stable across renames
     bool          server_checked_ = false;
     bool keep_server_settings_ = false;
+    std::optional<QString> serve_after_;
 
     enum class open_state { none, pending, ok, failed };
     open_state    open_state_ = open_state::none;

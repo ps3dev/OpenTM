@@ -146,7 +146,7 @@ Call `server.methods` for the live list - each entry reports whether it mutates,
 | `server.version` | build time, commit and path of the server; a client compares the commit with its own to spot a server left from another build |
 | `server.status` | target count, client count, mutation permission |
 | `server.own` | claim ownership; with `--exit-with-owner` the server quits when this client disconnects |
-| `target.open` | `host`, `[target\|name]`, `[port]`, `[type]`, `[serve_dir]` |
+| `target.open` | `host`, `[target\|name]`, `[port]`, `[type]`, `[serve_dir]`, `[serve_dir_after]`. With `serve_dir_after`, `serve_dir` is only served until this client disconnects, and then the one from before; `serve_dir_after` itself is that one if the target was not open yet, and can be empty |
 | `target.list` | every open session and its state |
 
 **Need an open target**

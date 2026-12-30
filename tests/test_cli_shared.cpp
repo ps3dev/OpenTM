@@ -1047,3 +1047,43 @@ TEST_CASE("opentm_cli needs no --target if there is only one", "[cli]") {
     CHECK(s.console.connections == 1);
 }
 #endif
+
+TEST_CASE("opentm_cli serves its folder only while it runs", "[cli]") {
+    ensure_app();
+    setup s;
+    const auto folder = [&] { return QDir(s.server.findChild<opentm::tm_ui::target_session*>()->target().file_server_dir); };
+    REQUIRE(QDir(s.dir.path()).mkdir("before"));
+    REQUIRE(s.cli({"--load", "/app_home/game.self", "--serve", "before"}).code == 0);   // leaves the program running
+    const QDir before(s.dir.filePath("before"));
+    REQUIRE(folder() == before);
+    s.console.program_runs = false;
+
+    QStringList more{"game.self"};
+    SECTION("the folder of the program") {}
+    SECTION("another one") { more = QStringList{"--serve", ".", "game.self"}; }
+    const auto ended = s.cli(more);
+    INFO(ended.text.toStdString());
+    CHECK(bytes(s.console.last_load).contains("/app_home/game.self"));
+    CHECK_FALSE(ended.text.contains("read and write everything"));
+    CHECK(s.console.loads == 2);
+    CHECK(wait_for([&] { return folder() == before; }, 2000));
+
+    s.console.program_runs = true;   // so it is refused, and that one keeps its folder
+    CHECK(s.cli(QStringList{"--detach"} + more).code == 4);
+    CHECK(wait_for([&] { return folder() == before; }, 2000));
+
+    s.console.program_runs = false;
+    CHECK(s.cli(QStringList{"--detach"} + more).code == 0);
+    wait_for([] { return false; }, 200);
+    CHECK(folder() == QDir(s.dir.path()));
+}
+
+TEST_CASE("opentm_cli warns when it serves too much", "[cli]") {
+    ensure_app();
+    setup s;
+    const auto warns = [&](const QStringList& args) { return s.cli(args).text.contains("programs on the console can read and write everything in"); };
+    CHECK(warns({"--serve", "/", "--detach", "game.self"}));
+    CHECK(warns({"--serve", QDir::homePath(), "--ps"}));
+    CHECK_FALSE(warns({"--serve", ".", "--ps"}));
+    CHECK_FALSE(warns({"--ps"}));
+}

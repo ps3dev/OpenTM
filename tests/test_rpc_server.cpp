@@ -1,3 +1,5 @@
+#include "fake_dex.h"
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <tm_server/rpc_server.h>
@@ -16,6 +18,8 @@
 
 using namespace opentm;
 using tm_ui::target_record;
+
+using fake::wait_for;
 
 namespace {
 
@@ -172,5 +176,80 @@ TEST_CASE("one client at a time debugs a console", "[rpc_server]") {
         CHECK(claim("a", "one").value("claimed").toBool());
         first.reset();
         for (int i = 0; i < 20; ++i) CHECK(debugger() == "one");
+    }
+}
+
+TEST_CASE("a folder is served only while the client is connected", "[rpc_server]") {
+    ensure_app();
+    client c;
+    const auto dir  = [&] { return c.record().file_server_dir; };
+    const auto open = [&](QTcpSocket& from, const QString& now, const char* after) {
+        QJsonObject params{{"id", "a"}, {"host", "127.0.0.9"}, {"port", 1000}, {"type", "PS3_DBG_DEX"}, {"serve_dir", now}};
+        if (after) params["serve_dir_after"] = after;
+        from.write(QJsonDocument(QJsonObject{{"id", 1}, {"method", "target.open"}, {"params", params}}).toJson(QJsonDocument::Compact) + '\n');
+        return wait_for([&] { return !c.server.findChildren<tm_ui::target_session*>().isEmpty() && dir() == now; }, 2000);
+    };
+    const auto connect = [&](QTcpSocket& s) {
+        s.connectToHost(QStringLiteral("127.0.0.1"), c.socket.peerPort());
+        return wait_for([&] { return s.state() == QAbstractSocket::ConnectedState; }, 2000);
+    };
+    QTcpSocket one, two;
+    REQUIRE(connect(one));
+    REQUIRE(connect(two));
+
+    SECTION("the target was not open") {
+        REQUIRE(open(one, "/tmp/one", "/tmp/stored"));
+        one.disconnectFromHost();
+        CHECK(wait_for([&] { return dir() == "/tmp/stored"; }, 2000));
+    }
+    SECTION("nor did the client know a folder") {
+        REQUIRE(open(one, "/tmp/one", ""));
+        one.disconnectFromHost();
+        CHECK(wait_for([&] { return dir() != "/tmp/one"; }, 2000));
+        CHECK_FALSE(dir().isEmpty());
+    }
+    SECTION("the target was open") {
+        REQUIRE(open(c.socket, "/tmp/before", nullptr));
+        REQUIRE(open(one, "/tmp/one", "/tmp/stored"));
+        SECTION("one client") {
+            one.disconnectFromHost();
+            CHECK(wait_for([&] { return dir() == "/tmp/before"; }, 2000));
+        }
+        SECTION("a second one ends first, and the first keeps its folder") {
+            REQUIRE(open(two, "/tmp/two", ""));
+            two.disconnectFromHost();
+            CHECK(wait_for([&] { return dir() == "/tmp/one"; }, 2000));
+            one.disconnectFromHost();
+            CHECK(wait_for([&] { return dir() == "/tmp/before"; }, 2000));
+        }
+        SECTION("the first one ends first") {
+            REQUIRE(open(two, "/tmp/two", ""));
+            one.disconnectFromHost();
+            wait_for([] { return false; }, 200);
+            CHECK(dir() == "/tmp/two");
+            two.disconnectFromHost();
+            CHECK(wait_for([&] { return dir() == "/tmp/before"; }, 2000));
+        }
+        SECTION("a debugger joins, and sends along the folder it sees") {
+            REQUIRE(open(two, "/tmp/one", nullptr));
+            wait_for([] { return false; }, 100);
+            one.disconnectFromHost();
+            CHECK(wait_for([&] { return dir() == "/tmp/before"; }, 2000));
+        }
+        SECTION("somebody chooses another one meanwhile") {
+            CHECK(c.call("target.serve_dir", {{"target", "a"}, {"dir", "/tmp/chosen"}}).value("ok").toBool());
+            CHECK(dir() == "/tmp/chosen");
+            one.disconnectFromHost();
+            wait_for([] { return false; }, 200);
+            CHECK(dir() == "/tmp/chosen");
+        }
+        SECTION("the target manager sends its settings meanwhile") {
+            target_record r = c.record();
+            r.file_server_dir = QStringLiteral("/tmp/edited");
+            CHECK(c.call("target.open", {{"record", tm_ui::target_record_to_json(r)}}).value("ok").toBool());
+            CHECK(dir() == "/tmp/one");
+            one.disconnectFromHost();
+            CHECK(wait_for([&] { return dir() == "/tmp/edited"; }, 2000));
+        }
     }
 }

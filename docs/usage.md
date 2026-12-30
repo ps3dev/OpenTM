@@ -79,7 +79,7 @@ This runs a program on the console like one on this computer:
 - The console runs one program at a time. If there is one already, nothing is loaded and the exit code is 4. `--replace` ends it first, `--reset` restarts the console first.
 - Without `--target` it takes the only console that is open on the session server, or else the only one stored in the target manager.
 - The rules of PSL1GHT build two files. The console lists and ends only programs that are fake-signed, like `game.fake.self`. `game.self` runs as well, and `opentm_cli` notices when it ends, but Ctrl+C, `--pass-on`, `--fail-on`, `--run-timeout` and `--replace` cannot end it; then `opentm_cli` says so, and `--reset` is the way to get rid of it.
-- Exit code 0 means that the program was loaded and has ended. The console does not report the exit code of the program, so a test has to print its result, for `--pass-on` and `--fail-on`.
+- Exit code 0 means that the program was loaded and has ended. `opentm_cli` does not return the exit code of the program, because the console only reports it for fake-signed ones. So a test has to print its result, for `--pass-on` and `--fail-on`.
 
 Nothing is copied to the console. The folder the program is in is served as `/app_home/`, and the console reads it from there, so every run uses the current build. `--serve` serves another folder, which the program has to be in or below.
 
@@ -128,6 +128,7 @@ The run ends when the console's own output matches `--pass-on` or `--fail-on`, n
 | 3 | timed out waiting for the agent, a reply or a pattern |
 | 4 | the console refused an operation (lv2 status, transfer result) |
 | 5 | `--fail-on` matched |
+| 130 | ended by Ctrl+C; 0 with `--stdio`, where that is the way to end it. 4 if the console cannot end the program |
 
 A load that the console rejects exits 4, not 0. That is the difference between a build step that catches a broken executable and one that does not.
 

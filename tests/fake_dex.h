@@ -56,6 +56,7 @@ struct fake_dex {
     bool can_be_killed = true;
     bool lists_programs = true;    // only those that are fake-signed
     int  kills = 0;
+    int  lists = 0;                // requests for the process list
     int  load_ms = 0;              // until a load is answered
     std::vector<std::byte> last_load;
     int  commands = 0;             // to the communications processor
@@ -129,6 +130,7 @@ struct fake_dex {
             if (!lists_programs) status = 0x80010005u;
             else if (can_be_killed && program_runs) QTimer::singleShot(0, sock, [this] { program_ends(0, true); });
         } else if ((cmd & 0x7fffffffu) == 0x102 && answers_load) {
+            ++lists;
             if (program_runs && lists_programs) put(data, 0x1000500, 4);
         } else if ((cmd & 0x7fffffffu) == 0x132 && answers_load) {
             put(data, 0, 28);

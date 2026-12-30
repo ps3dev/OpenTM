@@ -389,7 +389,7 @@ TEST_CASE("opentm_cli ends the program with the command", "[cli]") {
         ::kill(static_cast<pid_t>(cli.p.processId()), SIGINT);
         REQUIRE(cli.ends());
         INFO(cli.p.readAllStandardError().toStdString());
-        CHECK(cli.p.exitCode() == 0);
+        CHECK(cli.p.exitCode() == 130);
         CHECK(s.console.kills == 1);
         CHECK_FALSE(s.console.program_runs);
     }
@@ -401,7 +401,7 @@ TEST_CASE("opentm_cli ends the program with the command", "[cli]") {
         ::kill(static_cast<pid_t>(cli.p.processId()), SIGINT);
         CHECK_FALSE(cli.ends(500));
         REQUIRE(cli.ends());
-        CHECK(cli.p.exitCode() == 0);
+        CHECK(cli.p.exitCode() == 130);
         CHECK(s.console.kills == 1);
     }
     SECTION("one Ctrl+C that arrives twice, as from timeout") {
@@ -411,7 +411,7 @@ TEST_CASE("opentm_cli ends the program with the command", "[cli]") {
         wait_for([] { return false; }, 150);
         ::kill(static_cast<pid_t>(cli.p.processId()), SIGINT);
         REQUIRE(cli.ends());
-        CHECK(cli.p.exitCode() == 0);
+        CHECK(cli.p.exitCode() == 130);
         CHECK(s.console.kills == 1);
         CHECK_FALSE(s.console.program_runs);
     }
@@ -423,7 +423,7 @@ TEST_CASE("opentm_cli ends the program with the command", "[cli]") {
         CHECK_FALSE(cli.ends(800));
         ::kill(static_cast<pid_t>(cli.p.processId()), SIGINT);
         REQUIRE(cli.ends(1000));
-        CHECK(cli.p.exitCode() == 3);
+        CHECK(cli.p.exitCode() == 130);
     }
 #endif
 }
@@ -444,6 +444,15 @@ TEST_CASE("opentm_cli notices the end of a program that the console does not lis
         CHECK(cli.p.exitCode() == 0);
         CHECK(cli.p.readAllStandardOutput() == "last\n");
         CHECK(cli.p.readAllStandardError().contains("exit code 7"));
+    }
+    SECTION("it is not fake-signed, so the exit code is always 0") {
+        running_cli cli(s, {"--verbose", "game.self"}, shared);
+        REQUIRE(runs(s));
+        s.console.program_ends(0);
+        REQUIRE(cli.ends(1500));
+        const auto err = cli.p.readAllStandardError();
+        CHECK(err.contains("the program has ended"));
+        CHECK_FALSE(err.contains("exit code"));
     }
     SECTION("one runs already") {
         s.console.program_runs = true;
@@ -584,6 +593,73 @@ TEST_CASE("opentm_cli ends with an error if the connection is lost", "[cli]") {
     CHECK(cli.p.exitCode() == 2);
     CHECK(cli.p.readAllStandardError().contains("lost the connection"));
     CHECK(cli.p.readAllStandardOutput().isEmpty());
+}
+
+TEST_CASE("opentm_cli looks at output that comes after the end of the program", "[cli]") {
+    ensure_app();
+    setup s;
+    const bool shared = GENERATE(false, true);
+    const int  late   = GENERATE(0, 50);
+    const auto [prints, code] = GENERATE(table<std::string, int>({{"GOOD\n", 0}, {"BAD\n", 5}, {"other\n", 3}}));
+    INFO(prints);
+    running_cli cli(s, {"--pass-on", "GOOD", "--fail-on", "BAD", "game.self"}, shared);
+    REQUIRE(runs(s));
+    s.console.program_ends(0);
+    if (late > 0) wait_for([] { return false; }, late);
+    s.console.prints(1, prints);
+    REQUIRE(cli.ends(1500));
+    CHECK(cli.p.exitCode() == code);
+    CHECK(cli.p.readAllStandardOutput().toStdString() == prints);
+    CHECK(cli.p.readAllStandardError().contains("--pass-on did not match") == (code == 3));
+}
+
+TEST_CASE("opentm_cli takes no lost connection for a failure once the program has ended", "[cli]") {
+    ensure_app();
+    setup s;
+    running_cli cli(s, {"game.self"}, false);
+    REQUIRE(runs(s));
+    s.console.program_ends(0);
+    s.console.server.close();
+    s.console.sock->disconnectFromHost();
+    REQUIRE(cli.ends());
+    CHECK(cli.p.exitCode() == 0);
+}
+
+TEST_CASE("opentm_cli says at once if the connection is lost while the console loads", "[cli]") {
+    ensure_app();
+    setup s;
+    s.console.load_ms = 60000;
+    running_cli cli(s, {"game.self"}, false);
+    REQUIRE(wait_for([&] { return s.console.loads > 0; }, 8000));
+    s.console.server.close();
+    s.console.sock->disconnectFromHost();
+    REQUIRE(cli.ends(3000));
+    CHECK(cli.p.exitCode() == 2);
+    CHECK(cli.p.readAllStandardError().contains("lost the connection"));
+}
+
+TEST_CASE("opentm_cli says why it does not come to the program", "[cli]") {
+    ensure_app();
+    setup s;
+    s.console.on_file = [&](fake_dex::file_request f) { s.console.answer_file(f.seq, f.op + 1, 0x80010009u); };
+    running_cli cli(s, {"--mkdir", "/dev_hdd0/x", "game.self"}, GENERATE(false, true));
+    REQUIRE(cli.ends());
+    const auto err = cli.p.readAllStandardError();
+    INFO(err.toStdString());
+    CHECK(cli.p.exitCode() == 4);
+    CHECK(err.contains("mkdir failed, status 0x80010009"));
+    CHECK(s.console.loads == 0);
+}
+
+TEST_CASE("opentm_cli asks once a second whether the program still runs", "[cli]") {
+    ensure_app();
+    setup s;
+    running_cli cli(s, {"game.self"}, GENERATE(false, true));
+    REQUIRE(runs(s));
+    const int before = s.console.lists;
+    CHECK_FALSE(cli.ends(3000));
+    CHECK(s.console.lists - before >= 2);
+    CHECK(s.console.lists - before <= 4);
 }
 
 TEST_CASE("opentm_cli --detach starts a program and leaves it running", "[cli]") {

@@ -14,6 +14,7 @@
 //   3 timed out waiting for the agent, a reply or a pattern
 //   4 the target refused an operation (lv2 status, transfer result)
 //   5 --fail-on matched
+//   130 ended by Ctrl+C (0 with --stdio, where it is the way to end it)
 
 #include <tm_launch/launch.h>
 #include <tm_session/app_settings.h>
@@ -61,7 +62,7 @@ namespace {
 
 enum cli_exit {
     exit_ok = 0, exit_usage = 1, exit_unreachable = 2,
-    exit_timeout = 3, exit_refused = 4, exit_pattern = 5
+    exit_timeout = 3, exit_refused = 4, exit_pattern = 5, exit_interrupted = 130
 };
 
 std::atomic<int> g_interrupts{0};
@@ -119,7 +120,7 @@ int main(int argc, char** argv) {
         "  opentm_cli build/game.self arg1 arg2\n"
         "  opentm_cli --target PS3Dev --replace build/game.self > out.txt 2> err.txt\n\n"
         "Exit codes: 0 ok, 1 usage, 2 unreachable, 3 timeout, 4 target refused,\n"
-        "5 --fail-on matched.\n\n"
+        "5 --fail-on matched, 130 Ctrl+C.\n\n"
         "If the session server of the OpenTM tray runs, it is used, and the console\n"
         "stays connected there. Otherwise this connects by itself, and disconnects\n"
         "at the end."));
@@ -387,6 +388,7 @@ int main(int argc, char** argv) {
     bool          not_listed = false;  // it was asked, and does not
     bool          over = false;        // the program has ended, its last output may still come
     bool          by_user = false;     // Ctrl+C
+    bool          matched = false;     // --pass-on or --fail-on
     QList<std::uint32_t> ended;        // these have ended since the load was sent
     QTimer        run_tick;
     run_tick.setInterval(250);
@@ -394,6 +396,7 @@ int main(int argc, char** argv) {
         step = next;
         nothing_there = 0;
         list_asked = false;
+        since_asked.invalidate();   // the first look is at once
         since_step.start();
         if (!run_tick.isActive()) run_tick.start();
     };
@@ -470,10 +473,12 @@ int main(int argc, char** argv) {
             }
             if (settled || (runs && step != run_step::loading && step != run_step::running)) continue;   // of another program
             if (p.isSet(o_fail) && fail_re.match(line).hasMatch()) {
+                matched = true;
                 emit_line(QStringLiteral(">>> "), QStringLiteral("--fail-on matched"));
                 code = exit_pattern;
                 finish();
             } else if (p.isSet(o_pass) && pass_re.match(line).hasMatch()) {
+                matched = true;
                 emit_line(QStringLiteral(">>> "), QStringLiteral("--pass-on matched"));
                 if (code == exit_ok || code == exit_unreachable) code = exit_ok;
                 finish();
@@ -500,11 +505,13 @@ int main(int argc, char** argv) {
     auto program_ended = [&](const QString& how) {
         if (settled || std::exchange(over, true)) return;
         emit_line(QStringLiteral(">>> "), how);
-        if (step == run_step::running && p.isSet(o_pass)) {
-            emit_line(QStringLiteral("!!  "), QStringLiteral("--pass-on did not match"));
-            if (code == exit_ok) code = exit_timeout;
-        }
-        QTimer::singleShot(200, &app, quit_now);
+        QTimer::singleShot(200, &app, [&, expected = step == run_step::running && p.isSet(o_pass)] {
+            if (expected && !matched) {
+                emit_line(QStringLiteral("!!  "), QStringLiteral("--pass-on did not match"));
+                if (code == exit_ok) code = exit_timeout;
+            }
+            quit_now();
+        });
     };
     if (runs) {
         QObject::connect(&ts, &session_api::process_ended, [&](quint32 pid, bool killed, quint64 exit_code) {
@@ -514,18 +521,21 @@ int main(int argc, char** argv) {
                 emit_line(QStringLiteral("!!  "), QStringLiteral("another program has ended this one"));
                 if (code == exit_ok) code = exit_refused;
             }
-            program_ended(killed ? QStringLiteral("the program was ended") : QStringLiteral("the program has ended, exit code %1").arg(exit_code));
+            // without fake-signing it is always 0
+            const bool known = listed || exit_code != 0;
+            program_ended(killed ? QStringLiteral("the program was ended") : known ? QStringLiteral("the program has ended, exit code %1").arg(exit_code) : QStringLiteral("the program has ended"));
         });
         // only after a timeout: a new question makes the session drop the one before
         const auto ask = [&] {
             if (list_asked && since_asked.elapsed() < 2000) return;
+            if (step == run_step::running && since_asked.isValid() && since_asked.elapsed() < 1000) return;   // its end is told anyway
             list_asked = true;
             since_asked.start();
             ts.check_processes();
         };
         const auto give_up = [&](int with, const QString& why) {
             emit_line(QStringLiteral("!!  "), why);
-            if (code == exit_ok) code = with;
+            if (code == exit_ok || code == exit_interrupted) code = with;
             quit_now();
         };
         QObject::connect(&run_tick, &QTimer::timeout, [&, ask, give_up] {
@@ -562,7 +572,7 @@ int main(int argc, char** argv) {
                     const bool there = load_is_here && file.dir().exists(fake);
                     emit_line(QStringLiteral("!!  "), QStringLiteral("the program still runs: the console can end only programs that are fake-signed (fself)%1. --reset restarts the console.")
                                                           .arg(there ? QStringLiteral(", like %1").arg(file.dir().filePath(fake)) : QString()));
-                    if (code == exit_ok && by_user) code = exit_refused;
+                    if (code == exit_interrupted) code = exit_refused;
                     return quit_now();
                 }
                 if (passed > 10000) return give_up(exit_refused, QStringLiteral("the program did not end"));
@@ -601,9 +611,12 @@ int main(int argc, char** argv) {
         });
         QObject::connect(&ts, &session_api::connection_state_changed, [&](opentm::tm_core::tcp_connection::state now) {
             using state = opentm::tm_core::tcp_connection::state;
-            if ((now != state::disconnected && now != state::error_state) || settled) return;
-            if (step != run_step::running && (step != run_step::ending_it || owed.load > 0)) return;
-            emit_line(QStringLiteral("!!  "), QStringLiteral("lost the connection while the program was running"));
+            if ((now != state::disconnected && now != state::error_state) || settled || over) return;
+            if (step < run_step::end_other) return;
+            if (owed.load > 0 && p.isSet(o_reset)) return;   // the reset does that
+            emit_line(QStringLiteral("!!  "), step == run_step::end_other ? QStringLiteral("lost the connection before the program was loaded")
+                                              : owed.load > 0             ? QStringLiteral("lost the connection while the console loaded the program, it may still start")
+                                                                          : QStringLiteral("lost the connection while the program was running"));
             code = exit_unreachable;
             quit_now();
         });
@@ -642,12 +655,12 @@ int main(int argc, char** argv) {
     });
     QObject::connect(&ts, &session_api::install_reply, [&](std::uint32_t status) {
         if (!ts.reply_is_ours()) return;
-        emit_line(QStringLiteral(">>> "), QStringLiteral("install reply: lv2 status 0x%1").arg(status, 8, 16, QChar('0')));
+        emit_line(status == 0 ? QStringLiteral(">>> ") : QStringLiteral("!!  "), QStringLiteral("install reply: lv2 status 0x%1").arg(status, 8, 16, QChar('0')));
         done_one(owed.install, status == 0 ? exit_ok : exit_refused);
     });
     QObject::connect(&ts, &session_api::file_op_finished, [&](QString op, quint32 status) {
         if (!ts.reply_is_ours()) return;
-        emit_line(QStringLiteral(">>> "), status == 0 ? QStringLiteral("%1 ok").arg(op) : QStringLiteral("%1 failed, status 0x%2").arg(op).arg(status, 8, 16, QChar('0')));
+        emit_line(status == 0 ? QStringLiteral(">>> ") : QStringLiteral("!!  "), status == 0 ? QStringLiteral("%1 ok").arg(op) : QStringLiteral("%1 failed, status 0x%2").arg(op).arg(status, 8, 16, QChar('0')));
         done_one(owed.file_op, status == 0 ? exit_ok : exit_refused);
     });
     QObject::connect(&ts, &session_api::transfer_finished, [&]() {
@@ -679,7 +692,7 @@ int main(int argc, char** argv) {
     });
 
     QObject::connect(&ts, &session_api::connection_ended, [&] {
-        if (settled || !acted || (!stays && pending_total() == 0)) return;
+        if (settled || over || !acted || (!stays && pending_total() == 0)) return;
         emit_line(QStringLiteral("!!  "), QStringLiteral("the connection to the console has ended"));
         code = exit_unreachable;
         quit_now();
@@ -687,11 +700,13 @@ int main(int argc, char** argv) {
 
     if (remote) {
         QObject::connect(remote, &remote_session::server_lost, [&](const QString&) {
+            if (over) return;
             code = exit_unreachable;
             quit_now();
         });
         // what the server refuses gets no reply from the console
         QObject::connect(remote, &session_api::error, [&](const QString& message) {
+            if (over) return;
             const auto method = message.section(QLatin1Char(':'), 0, 0);
             if (method == QLatin1String("target.open") || method == QLatin1String("target.connect")) {
                 code = exit_unreachable;
@@ -895,15 +910,15 @@ int main(int argc, char** argv) {
             }
             if (by_user) {
                 emit_line(QStringLiteral("!!  "), QStringLiteral("interrupted again, the program may still run"));
-                code = exit_timeout;
+                code = exit_interrupted;
                 return quit_now();
             }
-            if (code == exit_ok && watching) code = exit_timeout;
+            if (code == exit_ok) code = exit_interrupted;
             by_user = true;
             return finish();
         }
         emit_line(QStringLiteral("!!  "), remote ? QStringLiteral("interrupted") : QStringLiteral("interrupted - deregistering before exit"));
-        if (code == exit_ok && (!p.isSet(o_stdio) || watching)) code = exit_timeout;   // with --stdio it is the way to end it
+        if (code == exit_ok && (!p.isSet(o_stdio) || watching)) code = exit_interrupted;   // with --stdio it is the way to end it
         quit_now();
     });
     interrupt_poll.start(100);

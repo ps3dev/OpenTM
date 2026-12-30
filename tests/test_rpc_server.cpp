@@ -186,7 +186,8 @@ TEST_CASE("a folder is served only while the client is connected", "[rpc_server]
     const auto open = [&](QTcpSocket& from, const QString& now, const char* after) {
         QJsonObject params{{"id", "a"}, {"host", "127.0.0.9"}, {"port", 1000}, {"type", "PS3_DBG_DEX"}, {"serve_dir", now}};
         if (after) params["serve_dir_after"] = after;
-        from.write(QJsonDocument(QJsonObject{{"id", 1}, {"method", "target.open"}, {"params", params}}).toJson(QJsonDocument::Compact) + '\n');
+        // an id that client::call does not use, or it takes the reply for its own
+        from.write(QJsonDocument(QJsonObject{{"id", -1}, {"method", "target.open"}, {"params", params}}).toJson(QJsonDocument::Compact) + '\n');
         return wait_for([&] { return !c.server.findChildren<tm_ui::target_session*>().isEmpty() && dir() == now; }, 2000);
     };
     const auto connect = [&](QTcpSocket& s) {
@@ -237,7 +238,7 @@ TEST_CASE("a folder is served only while the client is connected", "[rpc_server]
             CHECK(wait_for([&] { return dir() == "/tmp/before"; }, 2000));
         }
         SECTION("somebody chooses another one meanwhile") {
-            CHECK(c.call("target.serve_dir", {{"target", "a"}, {"dir", "/tmp/chosen"}}).value("ok").toBool());
+            CHECK(c.call("target.serve_dir", {{"target", "a"}, {"dir", "/tmp/chosen"}}).value("result").toObject().value("serve_dir").toString() == "/tmp/chosen");
             CHECK(dir() == "/tmp/chosen");
             one.disconnectFromHost();
             wait_for([] { return false; }, 200);

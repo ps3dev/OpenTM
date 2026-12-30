@@ -93,9 +93,18 @@ if [[ -z "${QMAKE:-}" ]]; then
     [[ -n "$QMAKE" ]] && export QMAKE
 fi
 echo "[deploy] qmake: ${QMAKE:-<not found, plugin will guess>}"
+if [[ -n "${QMAKE:-}" ]]; then
+    # a Qt that is not from the system is not found otherwise
+    export LD_LIBRARY_PATH="$("$QMAKE" -query QT_INSTALL_LIBS)${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    PLATFORMS="$("$QMAKE" -query QT_INSTALL_PLUGINS)/platforms"
+fi
 
-export EXTRA_QT_PLUGINS="platforms;imageformats;iconengines;tls;networkinformation;xcbglintegrations;wayland-decoration-client;wayland-graphics-integration-client;wayland-shell-integration"
-export EXTRA_PLATFORM_PLUGINS="libqwayland-generic.so;libqwayland-egl.so;libqoffscreen.so;libqminimal.so"
+export EXTRA_QT_MODULES="waylandcompositor"   # brings the plugins for OpenGL under Wayland
+export EXTRA_PLATFORM_PLUGINS="libqoffscreen.so;libqminimal.so"
+# the first one since Qt 6.10, the others before; one that does not exist is an error
+for plugin in libqwayland.so libqwayland-generic.so libqwayland-egl.so; do
+    if [[ -e "${PLATFORMS:-}/$plugin" ]]; then EXTRA_PLATFORM_PLUGINS+=";$plugin"; fi
+done
 
 echo "[deploy] bundling Qt and dependencies"
 "$CACHE/linuxdeploy-${ARCH}.AppImage" \

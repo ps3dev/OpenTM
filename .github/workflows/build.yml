@@ -19,6 +19,25 @@ jobs:
     with:
       retention-days: 30
 
+  # The packages have a newer Qt, so only this shows if the oldest one of docs/building.md still works.
+  linux-oldest-qt:
+    name: linux / Qt 6.2
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    steps:
+      - name: Install the tools and Qt
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            g++ ninja-build git ca-certificates pkg-config python3-pip \
+            qt6-base-dev libqt6svg6-dev libcapstone-dev libgl1-mesa-dev libvulkan-dev
+          pip3 install "cmake>=3.25"
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DOPENTM_BUILD_TESTS=OFF
+          cmake --build build --parallel "$(nproc)"
+
   windows:
     uses: ./.github/workflows/package-windows.yml
     with:

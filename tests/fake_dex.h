@@ -57,6 +57,7 @@ struct fake_dex {
     bool lists_programs = true;    // only those that are fake-signed
     int  kills = 0;
     int  lists = 0;                // requests for the process list
+    int  lists_since_load = 0;
     int  load_ms = 0;              // until a load is answered
     std::vector<std::byte> last_load;
     int  commands = 0;             // to the communications processor
@@ -131,6 +132,7 @@ struct fake_dex {
             else if (can_be_killed && program_runs) QTimer::singleShot(0, sock, [this] { program_ends(0, true); });
         } else if ((cmd & 0x7fffffffu) == 0x102 && answers_load) {
             ++lists;
+            ++lists_since_load;
             if (program_runs && lists_programs) put(data, 0x1000500, 4);
         } else if ((cmd & 0x7fffffffu) == 0x132 && answers_load) {
             put(data, 0, 28);
@@ -206,7 +208,7 @@ struct fake_dex {
             if (!r.frame) return;
             rx.erase(rx.begin(), rx.begin() + static_cast<std::ptrdiff_t>(r.consumed));
             const auto& p = r.frame->payload;
-            if (r.frame->category == 0x0200 && get(p, 0, 4) == 4) { ++loads; loads_without_agent += !agent_is_up; }
+            if (r.frame->category == 0x0200 && get(p, 0, 4) == 4) { ++loads; lists_since_load = 0; loads_without_agent += !agent_is_up; }
             if (r.frame->category == 0x0200 && get(p, 0, 4) == 0x20000f && on_file) on_file({get(p, 4, 4), get(p, 16, 4), get(p, 20, 4)});
             if (r.frame->category == 0x0200 && get(p, 0, 4) == 2) ++attaches;
             if (r.frame->category == 0x0200) debug_agent(p);

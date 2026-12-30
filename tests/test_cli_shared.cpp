@@ -293,7 +293,8 @@ struct running_cli {
     bool ends(int ms = 8000) { return wait_for([&] { return p.state() == QProcess::NotRunning; }, ms); }
 };
 
-bool runs(setup& s) { return wait_for([&] { return s.console.program_runs && s.console.loads > 0; }, 8000) && !wait_for([] { return false; }, 300); }
+// and opentm_cli has asked for it: a program that is gone before that looks like one that is never listed
+bool runs(setup& s) { return wait_for([&] { return s.console.program_runs && s.console.loads > 0 && s.console.lists_since_load > 0; }, 8000) && !wait_for([] { return false; }, 300); }
 
 } // namespace
 

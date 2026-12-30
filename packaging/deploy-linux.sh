@@ -93,9 +93,11 @@ if [[ -z "${QMAKE:-}" ]]; then
     [[ -n "$QMAKE" ]] && export QMAKE
 fi
 echo "[deploy] qmake: ${QMAKE:-<not found, plugin will guess>}"
+# a Qt that is not from the system is not found otherwise
+[[ -n "${QMAKE:-}" ]] && export LD_LIBRARY_PATH="$("$QMAKE" -query QT_INSTALL_LIBS)${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
 export EXTRA_QT_PLUGINS="platforms;imageformats;iconengines;tls;networkinformation;xcbglintegrations;wayland-decoration-client;wayland-graphics-integration-client;wayland-shell-integration"
-export EXTRA_PLATFORM_PLUGINS="libqwayland-generic.so;libqwayland-egl.so;libqoffscreen.so;libqminimal.so"
+export EXTRA_PLATFORM_PLUGINS="libqwayland.so;libqoffscreen.so;libqminimal.so"
 
 echo "[deploy] bundling Qt and dependencies"
 "$CACHE/linuxdeploy-${ARCH}.AppImage" \

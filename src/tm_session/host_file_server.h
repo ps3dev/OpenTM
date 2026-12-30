@@ -27,6 +27,10 @@ public:
 
     void authorise_transfer_path(const QString& host_path);
     void forget_transfer_path(const QString& host_path);
+    // the path on this computer, or empty. What the console only looks at includes the folders
+    // on the way to a transferred file; those are not to be listed or changed.
+    enum class access { look, use };
+    QString resolve(const QString& kit_path, access wanted = access::use) const;
     static QString normalise_host_path(QString p);
     static bool looks_absolute(const QString& p);
     static QStringList transfer_path_chain(const QString& host_path);
@@ -41,7 +45,7 @@ signals:
     void status_message(QString text);
 
 private:
-    QString resolve(const QString& kit_path) const;
+    static bool is_from_pc_root(const QString& kit_path);
 
     static bool is_synthetic_param_sfo(const QString& kit_path);
 
@@ -69,11 +73,13 @@ private:
     QString                          file_server_dir_;
     
     void warn_no_serving_dir();
-    bool is_authorised(const QString& cleaned) const;
+    bool is_authorised(const QString& cleaned, access wanted) const;
+    bool is_served(const QString& cleaned) const;
     bool warned_no_dir_ = false;
 
-    // absolute host paths cleared for an in-flight transfer, plus ancestors
+    // absolute host paths cleared for an in-flight transfer, and their ancestors
     QSet<QString> transfer_paths_;
+    QSet<QString> transfer_ancestors_;
     bool cfw_dex_    = false;
 
     std::unordered_map<std::uint32_t, QFile*> open_files_;

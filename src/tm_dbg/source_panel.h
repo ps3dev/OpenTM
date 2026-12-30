@@ -65,8 +65,8 @@ public:
     void set_marks(const QSet<int>& code_lines, const QSet<int>& breakpoint_lines);
     // Says why the place that was asked for is not here, with a button for the disassembly. The next show_line takes it away.
     void say_no_source(const QString& why);
-    // as F9 in the text does; false if no file is open
-    bool toggle_breakpoint_at_cursor();
+    void forget_no_source();
+    void toggle_breakpoint_at_cursor();   // as F9 in the text does
 
     QString      file() const { return file_; }
     source_view* view() const { return view_; }

@@ -316,6 +316,9 @@ void debugger_window::build_panes() {
         dock->setAllowedAreas(Qt::AllDockWidgetAreas);
         docks_.insert(pane.id, dock);
     }
+    for (const char* id : {"pane_source", "pane_disassembly"}) {
+        connect(docks_.value(QLatin1String(id)), &QDockWidget::visibilityChanged, panel_, &debugger_panel::on_code_panes_changed, Qt::QueuedConnection);   // when they are where they belong
+    }
     if (auto* dock = docks_.value(QStringLiteral("pane_disassembly"))) {
         connect(dock, &QDockWidget::visibilityChanged, panel_, [this](bool visible) { if (visible) panel_->on_disassembly_shown(); });
         connect(panel_, &debugger_panel::disassembly_requested, dock, [dock] {
@@ -336,8 +339,10 @@ QStringList debugger_window::pane_order() {
 
 void debugger_window::reset_layout() {
     for (auto* d : std::as_const(docks_)) {
-        removeDockWidget(d);
+        // A floating pane is only docked again if it is in an area, and only this takes it out of a floating window with tabs.
+        addDockWidget(Qt::BottomDockWidgetArea, d);
         d->setFloating(false);
+        removeDockWidget(d);
     }
     const auto at = [this](const char* id) { return docks_.value(QLatin1String(id)); };
     // The upper ones are all in one area: with two of them, a larger window would give the space to the registers.

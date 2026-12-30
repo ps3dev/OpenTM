@@ -25,6 +25,7 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMap>
 #include <QMessageBox>
 #include <QMenu>
 #include <QMenuBar>
@@ -758,6 +759,33 @@ TEST_CASE("every pane of the debugger can be hidden, the disassembly as well", "
         settle();
         for (const auto* d : w.findChildren<QDockWidget*>()) CHECK(d->isVisibleTo(&w));
         CHECK(pane(w, "pane_source")->width() > pane(w, "pane_registers")->width());
+
+        // floating ones are docked again, whichever they are
+        const auto panes = w.findChildren<QDockWidget*>();
+        QMap<QString, bool> shown;
+        for (const auto* d : panes) shown[d->objectName()] = d->isVisibleTo(&w);
+        const auto check_after_reset = [&] {
+            reset->trigger();
+            settle();
+            for (auto* d : panes) {
+                INFO(d->objectName().toStdString());
+                CHECK_FALSE(d->isFloating());
+                const bool is_upper = QStringList{"pane_source", "pane_disassembly", "pane_registers", "pane_memory"}.contains(d->objectName());
+                CHECK(w.dockWidgetArea(d) == (is_upper ? Qt::LeftDockWidgetArea : Qt::BottomDockWidgetArea));
+                CHECK(d->isVisibleTo(&w) == shown.value(d->objectName()));
+            }
+            CHECK(w.tabifiedDockWidgets(pane(w, "pane_callstack")).size() == 5);
+        };
+        for (const char* id : {"pane_source", "pane_disassembly", "pane_callstack", "pane_tty"}) {
+            pane(w, id)->show();
+            pane(w, id)->setFloating(true);
+            settle();
+            REQUIRE(pane(w, id)->isFloating());
+            check_after_reset();
+        }
+        for (auto* d : panes) d->setFloating(true);
+        settle();
+        check_after_reset();
     }
     forget();
 }
@@ -805,12 +833,40 @@ TEST_CASE("where there is no source, the debugger offers the disassembly", "[deb
     CHECK(code->isVisible());
     panel->on_memory_ready(0x500400, QByteArray(0x200, '\0'));
     CHECK(wait_for([&] { return code->widget()->isVisible() && !code->widget()->visibleRegion().isEmpty(); }));
+    REQUIRE(toggle->isEnabled());
     toggle->click();   // now it means the instruction
     REQUIRE(set.size() == 1);
     CHECK(set.takeFirst() == 0x500500);
 
     panel->on_thread_stopped(0x1, 0x106b0, 0);
     CHECK_FALSE(show->isVisible());
+
+    // the message is only for as long as the program is there
+    panel->on_thread_stopped(0x1, 0x500500, 0);
+    CHECK(show->isVisible());
+    panel->on_running_changed(true);
+    CHECK_FALSE(show->isVisible());
+    panel->on_thread_stopped(0x1, 0x500500, 0);
+    CHECK(show->isVisible());
+    panel->on_process_changed(0);
+    CHECK_FALSE(show->isVisible());
+
+    // no breakpoint at something that cannot be seen
+    panel->on_threads_ready(0x1000500, {thread(0x1, 6)});
+    panel->on_thread_stopped(0x1, 0x106b0, 0);
+    auto* text = w.findChild<QDockWidget*>(QStringLiteral("pane_source"));
+    REQUIRE(text);
+    code->hide();
+    CHECK(wait_for([&] { return toggle->isEnabled(); }));
+    text->hide();
+    CHECK(wait_for([&] { return !toggle->isEnabled(); }));
+    text->show();
+    CHECK(wait_for([&] { return toggle->isEnabled(); }));
+    w.tabifyDockWidget(text, w.findChild<QDockWidget*>(QStringLiteral("pane_memory")));   // behind another tab
+    w.findChild<QDockWidget*>(QStringLiteral("pane_memory"))->raise();
+    CHECK(wait_for([&] { return !toggle->isEnabled(); }));
+    text->raise();
+    CHECK(wait_for([&] { return toggle->isEnabled(); }));
 }
 
 TEST_CASE("a program from the command line is loaded once the console is ready", "[debugger_window]") {

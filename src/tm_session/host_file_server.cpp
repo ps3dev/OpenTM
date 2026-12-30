@@ -140,7 +140,7 @@ host_file_server::host_file_server(opentm::tm_core::tcp_connection* conn, QObjec
 host_file_server::~host_file_server() { reset(); }
 
 void host_file_server::set_file_server_dir(const QString& dir) {
-    const QString next = dir.isEmpty() ? QString() : QDir::cleanPath(dir);
+    const QString next = dir.isEmpty() ? QString() : QDir::cleanPath(QFileInfo(dir).absoluteFilePath());
     // the UI re-pushes the record on every selection change, so only say
     // something when the root actually moves
     if (next == file_server_dir_) return;
@@ -253,27 +253,43 @@ QStringList host_file_server::transfer_path_chain(const QString& host_path) {
 }
 
 void host_file_server::authorise_transfer_path(const QString& host_path) {
-    for (const auto& p : transfer_path_chain(host_path)) {
-        transfer_paths_.insert(p);
-    }
+    auto chain = transfer_path_chain(host_path);
+    if (chain.isEmpty()) return;
+    transfer_paths_.insert(chain.takeFirst());
+    for (const auto& p : chain) transfer_ancestors_.insert(p);
 }
 
 void host_file_server::forget_transfer_path(const QString& host_path) {
     transfer_paths_.remove(normalise_host_path(host_path));
 }
 
-bool host_file_server::is_authorised(const QString& cleaned) const {
-    if (transfer_paths_.contains(cleaned)) return true;
+bool host_file_server::is_authorised(const QString& cleaned, access wanted) const {
+    const auto has = [&cleaned](const QSet<QString>& paths) {
+        if (paths.contains(cleaned)) return true;
 #ifdef Q_OS_WIN
-    // drive letters and the rest of the path are case-insensitive here
-    for (const auto& p : transfer_paths_) {
-        if (p.compare(cleaned, Qt::CaseInsensitive) == 0) return true;
-    }
+        // drive letters and the rest of the path are case-insensitive here
+        for (const auto& p : paths) {
+            if (p.compare(cleaned, Qt::CaseInsensitive) == 0) return true;
+        }
 #endif
-    return false;
+        return false;
+    };
+    return has(transfer_paths_) || (wanted == access::look && has(transfer_ancestors_));
 }
 
-QString host_file_server::resolve(const QString& kit_path) const {
+bool host_file_server::is_served(const QString& cleaned) const {
+    if (file_server_dir_.isEmpty()) return false;
+    QString root = file_server_dir_;
+    if (!root.endsWith('/')) root.append('/');
+    return cleaned == file_server_dir_ || cleaned.startsWith(root);
+}
+
+// The console sends "/host_root/home/a" as "/home/a", and "/app_home/a" as "a".
+bool host_file_server::is_from_pc_root(const QString& kit_path) {
+    return kit_path.startsWith(QLatin1Char('/')) && !(kit_path + QLatin1Char('/')).startsWith(QLatin1String("/app_home/"));
+}
+
+QString host_file_server::resolve(const QString& kit_path, access wanted) const {
     QString rel = strip_app_home(kit_path);
     rel.replace('\\', '/');
 
@@ -284,17 +300,16 @@ QString host_file_server::resolve(const QString& kit_path) const {
 
     if (is_absolute) {
         const QString cleaned = normalise_host_path(rel);
-        if (is_authorised(cleaned)) return cleaned;
+        if (is_authorised(cleaned, wanted)) return cleaned;
+    } else if (is_from_pc_root(kit_path)) {
+        const QString cleaned = normalise_host_path(QLatin1Char('/') + rel);
+        if (is_authorised(cleaned, wanted) || is_served(cleaned)) return cleaned;
+        // anything else is looked for below the served folder, like "/host_root/a"
     }
 
     if (file_server_dir_.isEmpty()) return {};
     const QString combined = is_absolute ? QDir::cleanPath(rel) : QDir::cleanPath(file_server_dir_ + QStringLiteral("/") + rel);
-    QString root = file_server_dir_;
-    if (!root.endsWith('/')) root.append('/');
-    if (combined + QStringLiteral("/") == root || combined == file_server_dir_)
-        return file_server_dir_;
-    if (!combined.startsWith(root)) return {};
-    return combined;
+    return is_served(combined) ? combined : QString();
 }
 
 bool host_file_server::is_synthetic_param_sfo(const QString& kit_path) {
@@ -324,7 +339,7 @@ QByteArray host_file_server::handle_stat(
         return build_stat_reply(drfp_code::stat_reply, f.seq, 0, st);
     }
 
-    const QString local = resolve(kit_path);
+    const QString local = resolve(kit_path, access::look);
     if (local.isEmpty()) {
         if (file_server_dir_.isEmpty()) {
             warn_no_serving_dir();
@@ -450,13 +465,18 @@ QByteArray host_file_server::handle_mkdir(
     const QString kit_path   = read_cstr(f.payload, 8);
     emit log_message(QStringLiteral("    -> DRFP MKDIR %1 mode=0x%2 (seq=0x%3)").arg(kit_path).arg(mode, 0, 16).arg(f.seq, 8, 16, QChar('0')));
 
-    const QString local = resolve(kit_path);
+    const QString local = resolve(kit_path, access::look);
     if (local.isEmpty()) {
         return build_result_reply(drfp_code::mkdir_reply, f.seq, kLv2Enoent);
     }
     if (QFileInfo::exists(local)) {
         emit log_message(QStringLiteral("       !! already exists - EEXIST"));
         return build_result_reply(drfp_code::mkdir_reply, f.seq, kLv2Eexist);
+    }
+    // not a copy of the whole path below the served folder
+    if (is_from_pc_root(kit_path) && !QFileInfo::exists(QFileInfo(local).path())) {
+        emit log_message(QStringLiteral("       !! the folder above it does not exist - ENOENT"));
+        return build_result_reply(drfp_code::mkdir_reply, f.seq, kLv2Enoent);
     }
     if (!QDir().mkpath(local)) {
         emit log_message(QStringLiteral("       !! mkpath failed - EIO"));

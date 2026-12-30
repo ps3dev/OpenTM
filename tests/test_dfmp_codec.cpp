@@ -187,6 +187,10 @@ TEST_CASE("DFMP transfer body matches real TM, both directions", "[dfmp]") {
         CHECK(text_at(body, 0x440) == "/dev_hdd0/dummy");
     }
 
+    SECTION("a path without a drive letter keeps its slash") {
+        CHECK(host_transfer_path("/home/dev/dummy") == "/host_root/home/dev/dummy");
+    }
+
     SECTION("the two directions are distinguishable on the wire") {
         const auto pull = build_transfer_body(
             dfmp_transfer_direction::to_host, "/a", "/app_home/b", 1);

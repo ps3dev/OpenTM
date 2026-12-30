@@ -186,7 +186,8 @@ std::vector<std::byte> build_utime_body(
 }
 
 std::string host_transfer_path(std::string_view host_absolute_path) {
-    std::string out = "/app_home/";
+    // the console drops the slash of a path below /app_home, but not of one below /host_root
+    std::string out = host_absolute_path.starts_with('/') ? "/host_root" : "/app_home/";
     out.append(host_absolute_path);
     return out;
 }

@@ -83,6 +83,8 @@ This runs a program on the console like one on this computer:
 
 Nothing is copied to the console. The folder the program is in is served as `/app_home/`, and the console reads it from there, so every run uses the current build. `--serve` serves another folder, which the program has to be in or below.
 
+A program on the console can read and write the served folder and what is below it, nothing else on this computer. It reaches a file there as `/app_home/data/a.txt`, or by its whole path on this computer as `/host_root/home/me/game/data/a.txt`. With `--serve /` that is every file you have access to, for every program that runs on the console meanwhile, so use it only if you need it.
+
 A post-build step that runs the thing you just compiled and reports whether it passed:
 
 ```sh

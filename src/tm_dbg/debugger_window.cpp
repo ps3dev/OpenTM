@@ -1,6 +1,7 @@
 #include "debugger_window.h"
 
 #include "debugger_panel.h"
+#include "variables_panel.h"
 #include "target_address_dialog.h"
 
 #include <tm_session/app_settings.h>
@@ -104,7 +105,7 @@ QString menu_text(const target_record& r) {
 }
 
 window_layout layout_in_settings() {
-    return {QStringLiteral("debugger/geometry"), QStringLiteral("debugger/panes"), 6};
+    return {QStringLiteral("debugger/geometry"), QStringLiteral("debugger/panes"), 7};
 }
 
 } // namespace
@@ -323,12 +324,19 @@ void debugger_window::build_panes() {
             dock->raise();
         });
     }
+    if (auto* dock = docks_.value(QStringLiteral("pane_variables"))) {
+        connect(dock, &QDockWidget::visibilityChanged, panel_->variables(), &variables_panel::set_on_screen);
+    }
+    // it can come as a tab behind another one
+    for (auto* dock : std::as_const(docks_)) {
+        connect(dock->toggleViewAction(), &QAction::triggered, dock, [dock](bool on) { if (on) dock->raise(); });
+    }
     reset_layout();
     restore_layout();
 }
 
 QStringList debugger_window::pane_order() {
-    return {QStringLiteral("pane_source"),    QStringLiteral("pane_disassembly"), QStringLiteral("pane_registers"), QStringLiteral("pane_memory"),
+    return {QStringLiteral("pane_source"),    QStringLiteral("pane_variables"), QStringLiteral("pane_disassembly"), QStringLiteral("pane_registers"), QStringLiteral("pane_memory"),
             QStringLiteral("pane_callstack"), QStringLiteral("pane_tty"), QStringLiteral("pane_threads"),
             QStringLiteral("pane_modules"),   QStringLiteral("pane_process"),
             QStringLiteral("pane_breakpoints"), QStringLiteral("pane_log")};
@@ -340,15 +348,17 @@ void debugger_window::reset_layout() {
         d->setFloating(false);
     }
     const auto at = [this](const char* id) { return docks_.value(QLatin1String(id)); };
-    // The upper ones are all in one area: with two of them, a larger window would give the space to the registers.
+    // The upper ones are all in one area: with two of them, a larger window would give the space to the variables.
     auto* source    = at("pane_source");
     auto* code      = at("pane_disassembly");
+    auto* variables = at("pane_variables");
     auto* registers = at("pane_registers");
     auto* memory    = at("pane_memory");
     addDockWidget(Qt::LeftDockWidgetArea, source);
-    splitDockWidget(source, registers, Qt::Horizontal);
+    splitDockWidget(source, variables, Qt::Horizontal);
     splitDockWidget(source, code, Qt::Vertical);
-    splitDockWidget(registers, memory, Qt::Vertical);
+    splitDockWidget(variables, memory, Qt::Vertical);
+    tabifyDockWidget(variables, registers);
 
     auto* breakpoints = at("pane_breakpoints");
     auto* stack       = at("pane_callstack");
@@ -357,9 +367,14 @@ void debugger_window::reset_layout() {
     for (const char* id : {"pane_tty", "pane_threads", "pane_modules", "pane_process", "pane_log"}) tabifyDockWidget(stack, at(id));
 
     for (auto* d : std::as_const(docks_)) d->show();
+    variables->raise();
     stack->raise();
     resizeDocks({source, code, stack}, {360, 200, 200}, Qt::Vertical);
-    resizeDocks({source, registers}, {780, 420}, Qt::Horizontal);
+    resizeDocks({variables, memory}, {360, 200}, Qt::Vertical);
+    resizeDocks({source, variables}, {720, 480}, Qt::Horizontal);
+    // who steps by source line does not need them, and the View menu has them
+    code->hide();
+    registers->hide();
 }
 
 void debugger_window::save_layout() {
@@ -367,7 +382,7 @@ void debugger_window::save_layout() {
 }
 
 void debugger_window::restore_layout() {
-    // from before version 6 the disassembly was the middle of the window, which does not fit any more: then only the size is taken
+    // what was saved before version 7 has no variables, or the disassembly in the middle of the window: then only the size is taken
     layout_in_settings().restore(*this);
 }
 

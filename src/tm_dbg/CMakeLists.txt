@@ -9,6 +9,8 @@ qt_add_executable(opentm_dbg
     debugger_panel.h
     source_panel.cpp
     source_panel.h
+    variables_panel.cpp
+    variables_panel.h
     target_address_dialog.cpp
     target_address_dialog.h
 )

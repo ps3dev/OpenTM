@@ -35,6 +35,7 @@ class QTreeWidgetItem;
 namespace opentm::tm_ui {
 
 class source_panel;
+class variables_panel;
 class console_panel;
 
 class debugger_panel : public QWidget {
@@ -48,6 +49,7 @@ public:
     };
     const QList<pane_spec>& panes() const { return panes_; }
     console_panel* tty() const { return tty_; }
+    variables_panel* variables() const { return variables_; }
     QToolBar* run_toolbar() const { return toolbar_; }
     // the pane with the disassembly has come into view
     void on_disassembly_shown();
@@ -130,6 +132,7 @@ private:
     void set_typed_watchpoint();
     void breakpoint_activated();
     void request_callstack();
+    void show_variables();
     void show_callstack(quint64 base, const QByteArray& stack);
     void stack_frame_activated();
     void go_to_memory();
@@ -190,6 +193,7 @@ private:
     QLineEdit*      address_edit_ = nullptr;
     QTreeWidget*    code_view_    = nullptr;
     source_panel*   source_       = nullptr;
+    variables_panel* variables_   = nullptr;
     QTableWidget*   regs_view_    = nullptr;
     QTreeWidget*    threads_view_ = nullptr;
     QTreeWidget*    modules_view_ = nullptr;

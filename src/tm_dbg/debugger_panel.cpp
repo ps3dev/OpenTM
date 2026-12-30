@@ -1,5 +1,6 @@
 #include "debugger_panel.h"
 #include "source_panel.h"
+#include "variables_panel.h"
 
 #include <tm_ui/icons.h>
 #include <tm_ui/panels/console_panel.h>
@@ -168,6 +169,10 @@ void debugger_panel::build_ui() {
     connect(source_, &source_panel::breakpoint_toggled, this, &debugger_panel::toggle_breakpoint_at_line);
     connect(source_, &source_panel::disassembly_requested, this, &debugger_panel::disassembly_requested);
     add_pane(tr("Disassembly"), QStringLiteral("pane_disassembly"), code_view_);
+
+    variables_ = new variables_panel(this);
+    add_pane(tr("Variables"), QStringLiteral("pane_variables"), variables_);
+    connect(variables_, &variables_panel::memory_requested, this, &debugger_panel::memory_requested);
 
     regs_view_ = new QTableWidget(this);
     regs_view_->setFont(mono);
@@ -566,6 +571,7 @@ void debugger_panel::on_memory_ready(quint64 address, QByteArray bytes) {
         do_step(stepper_->on_memory(ok && bytes.size() >= 8 ? std::optional<std::uint64_t>(value) : std::nullopt));
         return;
     }
+    if (variables_->take_memory(address, bytes, stack_requests_.contains(address) || memory_requests_.contains(address))) return;
     if (stack_requests_.remove(address)) {
         show_callstack(address, bytes);
         return;
@@ -608,6 +614,7 @@ void debugger_panel::clear_symbols() {
     end_step();
     program_code_.clear();
     source_->clear();
+    variables_->clear_program();
     refresh_breakpoints();
     redraw_disassembly();
     refresh_actions();
@@ -634,6 +641,8 @@ bool debugger_panel::load_symbols(const QString& path, QString* error) {
     QStringList files;
     for (const auto& f : sources_.files()) files << QString::fromStdString(f);
     source_->set_program(path, files);
+    variables_->load_program(path);
+    show_variables();
     if (have_regs_ && lines_.find(pc_)) {
         show_source_at(pc_);
     } else if (const auto main = opentm::tm_core::functions_named(symbols_, "main"); !main.empty()) {
@@ -670,6 +679,15 @@ void debugger_panel::request_callstack() {
 
     stack_requests_.insert(sp);
     emit memory_requested(sp, window);
+}
+
+void debugger_panel::show_variables() {
+    if (!have_regs_ || running_) return;
+    std::optional<quint64> size;
+    if (const auto* f = symbols_.find(regs_.pc); f && f->size != 0) {
+        if (const auto layout = opentm::tm_core::frame_at(program_code_, *f, regs_.pc)) size = layout->size;
+    }
+    variables_->show_frame(regs_, size);
 }
 
 void debugger_panel::show_callstack(quint64 base, const QByteArray& stack) {
@@ -749,6 +767,7 @@ void debugger_panel::on_memory_read_failed(quint64 address, quint32 status) {
         do_step(stepper_->on_memory(std::nullopt));
         return;
     }
+    if (variables_->take_failure(address, stack_requests_.contains(address) || memory_requests_.contains(address))) return;
     if (memory_requests_.remove(address)) {
         emit log_message(tr("!! debugger: cannot read %1 - not mapped?").arg(hex64(address)));
         return;
@@ -1041,6 +1060,7 @@ void debugger_panel::on_thread_stopped(quint64 thread_id, quint64 address, quint
         step_from_ = 0;
     }
 
+    variables_->on_new_stop();
     thread_id_ = thread_id;
     pc_        = address;
     stopped_   = true;
@@ -1087,6 +1107,7 @@ void debugger_panel::on_running_changed(bool running) {
     }
     running_ = running;
     if (running) stopped_ = false;
+    if (running) variables_->set_waiting();
     refresh_source();
     refresh_actions();
 }
@@ -1110,6 +1131,7 @@ void debugger_panel::on_registers_ready(quint64 thread_id, opentm::tm_core::dbgp
     }
 
     request_callstack();
+    show_variables();
 
     if (regs.pc != 0) {
         const bool moved = (regs.pc != pc_);
@@ -1293,6 +1315,7 @@ void debugger_panel::thread_selected() {
     if (state != thread_state_stop) {
         have_regs_ = false;
         regs_view_->setRowCount(0);
+        variables_->set_waiting();
         if (tid != reported_thread_ || state != reported_state_) {
             reported_thread_ = tid;
             reported_state_  = state;
@@ -1336,6 +1359,7 @@ void debugger_panel::on_session_invalidated() {
     pc_insn_.reset();
     stack_requests_.clear();
     memory_requests_.clear();
+    variables_->forget();
     if (stack_view_) stack_view_->clear();
     if (memory_view_) memory_view_->clear();
     all_threads_.clear();

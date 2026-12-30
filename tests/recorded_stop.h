@@ -1,0 +1,59 @@
+#pragma once
+
+#include <tm_core/debug_info.h>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <cstdint>
+#include <fstream>
+#include <map>
+#include <optional>
+#include <sstream>
+#include <string>
+
+// a place in the program, as build-variables.sh describes it
+struct recorded_stop {
+    opentm::tm_core::frame_state                           frame;
+    std::map<unsigned, std::uint64_t>     registers;
+    std::map<std::uint64_t, std::uint8_t> memory;
+
+    explicit recorded_stop(const std::string& path) {
+        std::ifstream in(path);
+        REQUIRE(in);
+        for (std::string line; std::getline(in, line);) {
+            std::istringstream words(line);
+            std::string what;
+            words >> what;
+            if (what == "stop") {
+                std::uint64_t cfa = 0;
+                words >> std::hex >> frame.pc >> cfa;
+                frame.cfa = cfa;
+            } else if (what == "register") {
+                unsigned number = 0;
+                words >> number >> std::hex >> registers[number];
+            } else if (what == "memory") {
+                std::uint64_t at = 0, word = 0;
+                words >> std::hex >> at;
+                for (; words >> word; at += 8) {
+                    for (unsigned i = 0; i < 8; ++i) memory[at + i] = static_cast<std::uint8_t>(word >> (8 * (7 - i)));
+                }
+            }
+        }
+        frame.register_value = [this](unsigned number) -> std::optional<std::uint64_t> {
+            const auto it = registers.find(number);
+            return number < 64 ? std::optional(it == registers.end() ? 0 : it->second) : std::nullopt;
+        };
+        frame.memory = [this](std::uint64_t address, unsigned size) { return read(address, size); };
+    }
+    recorded_stop(const recorded_stop&) = delete;
+
+    std::optional<std::uint64_t> read(std::uint64_t address, std::uint64_t size) const {
+        std::uint64_t v = 0;
+        for (std::uint64_t i = 0; i < size; ++i) {
+            const auto it = memory.find(address + i);
+            if (it == memory.end()) return std::nullopt;
+            v = (v << 8) | it->second;
+        }
+        return v;
+    }
+};

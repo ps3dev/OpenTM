@@ -72,6 +72,18 @@ The newest packages of `main` are also in the [`dev` pre-release](../../../relea
 
 `packaging/deploy-linux.sh` and `packaging/deploy-macos.sh` make the same packages locally; `--test` runs the unit tests first.
 
+### A new version
+
+`packaging/version-set.sh` makes a new version, with the one it has now first:
+
+```sh
+packaging/version-set.sh 0.0.3 0.1.0
+```
+
+It changes the version in all files that have it, `CMakeLists.txt` and `vcpkg.json`, commits that, tags it as `v0.1.0`, and pushes both to `main`. The tag makes GitHub build and publish the release right away, so check first that the last build of `main` has passed. You need the right to push to `main` without a pull request; if the push is refused, everything is as before.
+
+The new version must be after the old one. Both are [semantic versions](https://semver.org) of three numbers, without a suffix like `-rc.1`, which CMake does not take. The branch has to be `main`, without changes of its own.
+
 ## Configure options
 
 | | |

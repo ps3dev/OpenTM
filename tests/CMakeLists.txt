@@ -112,3 +112,9 @@ include(Catch)
 # the programs then, and a test program that starts meanwhile cannot open them.
 catch_discover_tests(tm_core_tests DISCOVERY_MODE PRE_TEST)
 catch_discover_tests(tm_dbg_tests DISCOVERY_MODE PRE_TEST)
+
+find_program(OPENTM_GIT git)
+if(UNIX AND OPENTM_GIT)
+    add_test(NAME "version-set.sh makes a new version"
+             COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/test_version_set.sh" "${CMAKE_SOURCE_DIR}")
+endif()

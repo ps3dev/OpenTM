@@ -67,9 +67,21 @@ target_compile_definitions(tm_core_tests PRIVATE OPENTM_CLI="$<TARGET_FILE:opent
 opentm_use_build_info(tm_core_tests)
 opentm_target_speedup(tm_core_tests GUI CATCH2)
 
+# apart, because its generated code does not go into one file with that of the debugger
+add_library(tm_test_server STATIC
+    ${CMAKE_SOURCE_DIR}/src/tm_server/rpc_server.cpp
+    ${CMAKE_SOURCE_DIR}/src/tm_server/rpc_server.h
+)
+set_target_properties(tm_test_server PROPERTIES AUTOMOC ON)
+target_link_libraries(tm_test_server PUBLIC tm_core tm_session Qt6::Core Qt6::Network)
+target_include_directories(tm_test_server PUBLIC ${CMAKE_SOURCE_DIR}/src)
+opentm_use_build_info(tm_test_server)
+
 # the debugger window, without a display and without a console
 add_executable(tm_dbg_tests
     test_debugger_window.cpp
+    test_one_debugger.cpp
+    fake_dex.h
     test_console_panel.cpp
     test_icons.cpp
     test_kernel_explorer.cpp
@@ -89,6 +101,7 @@ add_executable(tm_dbg_tests
 set_target_properties(tm_dbg_tests PROPERTIES AUTOMOC ON)
 
 target_link_libraries(tm_dbg_tests PRIVATE
+    tm_test_server
     tm_core
     tm_session
     tm_launch

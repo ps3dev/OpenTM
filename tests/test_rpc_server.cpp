@@ -10,6 +10,10 @@
 #include <QJsonObject>
 #include <QTcpSocket>
 
+#include <functional>
+#include <memory>
+#include <utility>
+
 using namespace opentm;
 using tm_ui::target_record;
 
@@ -98,4 +102,66 @@ TEST_CASE("settings reach a console that is open under another handle", "[rpc_se
     c.call("target.open", {{"id", "x"}, {"host", "127.0.0.9"}, {"port", 1000}, {"type", "PS3_DBG_DEX"}});
     CHECK(c.record().reset_kind == target_record::reset_quick_soft);
     CHECK(c.record().mac == r.mac);
+}
+
+TEST_CASE("one client at a time debugs a console", "[rpc_server]") {
+    ensure_app();
+    client c;
+    REQUIRE(c.call("target.open", {{"id", "a"}, {"host", "127.0.0.9"}, {"port", 1000}, {"type", "PS3_DBG_DEX"}}).value("ok").toBool());
+    REQUIRE(c.call("target.open", {{"id", "b"}, {"host", "127.0.0.8"}, {"port", 1000}, {"type", "PS3_DBG_DEX"}}).value("ok").toBool());
+
+    struct other_client {
+        QTcpSocket         socket;
+        QList<QJsonObject> heard;
+        explicit other_client(quint16 port) {
+            QObject::connect(&socket, &QTcpSocket::readyRead, [this] { while (socket.canReadLine()) heard << QJsonDocument::fromJson(socket.readLine()).object(); });
+            socket.connectToHost(QStringLiteral("127.0.0.1"), port);
+        }
+        void send(const QString& method, const QJsonObject& params) { socket.write(QJsonDocument(QJsonObject{{"id", 1}, {"method", method}, {"params", params}}).toJson(QJsonDocument::Compact) + '\n'); }
+        bool hears(const std::function<bool(const QJsonObject&)>& what) {
+            QElapsedTimer t;
+            t.start();
+            while (t.elapsed() < 2000) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+                for (const auto& o : std::as_const(heard)) if (what(o)) return true;
+            }
+            return false;
+        }
+        bool hears_event(const QString& name) { return hears([&](const QJsonObject& o) { return o.value("event").toString() == name && o.value("target").toString() == "a"; }); }
+    };
+    auto first = std::make_unique<other_client>(c.socket.peerPort());
+    const auto claim    = [&](const char* target, const char* id, bool take = false) { return c.call("debug.claim", {{"target", target}, {"id", id}, {"take", take}}).value("result").toObject(); };
+    const auto debugger = [&] { return c.call("target.status", {{"target", "a"}}).value("result").toObject().value("debugger").toString(); };
+
+    CHECK(debugger().isEmpty());
+    CHECK_FALSE(c.call("debug.show", {{"target", "a"}}).value("result").toObject().value("shown").toBool());
+    CHECK_FALSE(c.call("debug.claim", {{"target", "a"}}).value("ok").toBool());
+    first->send("debug.claim", {{"target", "a"}, {"id", "one"}});
+    REQUIRE(first->hears([](const QJsonObject& o) { return o.value("result").toObject().value("claimed").toBool(); }));
+
+    CHECK(debugger() == "one");
+    CHECK_FALSE(claim("a", "two").value("claimed").toBool(true));
+    CHECK(claim("b", "two").value("claimed").toBool());   // another console
+    CHECK(c.call("debug.show", {{"target", "a"}, {"token", "t"}}).value("result").toObject().value("shown").toBool());
+    CHECK(first->hears([](const QJsonObject& o) { return o.value("event").toString() == "debugger_show" && o.value("params").toObject().value("token").toString() == "t"; }));
+
+    SECTION("it ends with the connection") {
+        first.reset();
+        QElapsedTimer t;
+        t.start();
+        while (!debugger().isEmpty() && t.elapsed() < 2000) {}
+        CHECK(claim("a", "two").value("claimed").toBool());
+    }
+    SECTION("another one takes over") {
+        CHECK(claim("a", "two", true).value("claimed").toBool());
+        CHECK(first->hears_event("debugger_taken_over"));
+        CHECK(debugger() == "two");
+        first.reset();   // does not take the claim of the other one along
+        for (int i = 0; i < 20; ++i) CHECK(debugger() == "two");
+    }
+    SECTION("the same one on a new connection") {
+        CHECK(claim("a", "one").value("claimed").toBool());
+        first.reset();
+        for (int i = 0; i < 20; ++i) CHECK(debugger() == "one");
+    }
 }

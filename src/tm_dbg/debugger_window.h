@@ -45,6 +45,14 @@ public:
     void closeEvent(QCloseEvent* e) override;
     // after closing: neither the tray nor the server is needed any more
     bool ends_background() const { return ends_background_; }
+    // At the start it is not known yet whether this window is needed: another one may debug the console.
+    // Then start_decided tells.
+    bool is_deciding() const { return deciding_; }
+    // to the front, with the activation token of the desktop if there is one
+    void show_in_front(const QString& token);
+
+signals:
+    void start_decided(bool stays);
 
 private:
     struct program_to_load {
@@ -67,7 +75,16 @@ private:
     void attach_at_start(bool named);
     // which consoles the session server has open; done gets false if it did not answer
     void ask_open_targets(std::function<void(bool ok)> done);
-    void open_session();
+    void open_session(bool take_over = false);
+    // one debugger per console
+    enum class other_debugger { show, take_over, cancel };
+    bool is_debugged_elsewhere(const target_record& r) const;   // as last heard
+    other_debugger ask_about_other(const target_record& r);
+    void show_other(const QString& handle, std::function<void(bool shown)> done);
+    void meet_other_debugger(const QString& handle);
+    void on_taken_over();
+    void choose_target(const target_record& r);
+    void decide_start(bool stays);
     bool can_attach() const;   // apart from having a target
     void select_target(const target_record& r);
     void ask_for_address();
@@ -98,6 +115,9 @@ private:
     session_backend  backend_;
     target_record    target_;      // the selected one, no host = none
     QList<target_record> open_targets_;   // on the session server, as last heard
+    QStringList      debugged_;            // handles of those that another debugger has
+    const QString    debugger_id_;         // of this one, for the session server
+    bool             deciding_ = false;
     bool             asking_server_ = false;
     link_state       link_         = link_state::none;
     session_api*     session_ = nullptr;

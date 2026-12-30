@@ -72,6 +72,11 @@ void debug_controller::set_process(std::uint32_t pid) {
             attach_process();
         } else {
             emit log_message(QStringLiteral("    -- process 0x%1 is already attached").arg(pid, 0, 16));
+            // another debugger may have set them
+            for (auto address : std::as_const(breakpoints_)) {
+                if (!clearing_.contains(address)) emit breakpoint_added(address, 0);
+            }
+            if (watch_mode_ != 0) emit watchpoint_changed(watch_address_, watch_mode_, 0);
             refresh_thread_list();
         }
         return;

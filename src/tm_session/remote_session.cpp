@@ -9,6 +9,7 @@
 #include <tm_core/target_type.h>
 
 #include <QJsonArray>
+#include <QTimer>
 
 #include <utility>
 
@@ -265,8 +266,8 @@ void remote_session::set_target(const target_record& r) {
             emit log_message(QStringLiteral("    -- attached to session '%1'").arg(given));
             handle_ = given;
         }
-        if (connect_now) send_connect();
-        refresh_status();   // after it, or the state from before looks like a failed attempt
+        if (connect_now) claim_then_connect(true);
+        else             refresh_status();
     });
 }
 
@@ -275,6 +276,7 @@ void remote_session::clear_target() {
     handle_.clear();
     ++open_id_;
     connect_when_open_ = false;
+    ++claims_;
     open_state_ = open_state::none;
     connected_ = session_ready_ = agent_up_ = false;
 }
@@ -296,7 +298,39 @@ void remote_session::connect_to_target() {
         emit error(QStringLiteral("this target could not be opened on the session server (%1), so there is nothing to connect").arg(open_error_));
         return;
     }
-    send_connect();
+    claim_then_connect(false);
+}
+
+void remote_session::claim_for_debugger(const QString& id, bool take_over) {
+    debugger_id_ = id;
+    take_over_   = take_over;
+}
+
+void remote_session::claim_then_connect(bool then_ask_status) {
+    const auto connect_now = [this, then_ask_status] {
+        send_connect();
+        if (then_ask_status) refresh_status();   // after it, or the state from before looks like a failed attempt
+    };
+    if (debugger_id_.isEmpty()) return connect_now();
+
+    static constexpr int answer_ms = 3000;
+    const auto on_answer = [this, connect_now, claim = ++claims_](bool refused) {
+        if (claim != claims_) return;   // answered, or not wanted any more
+        ++claims_;
+        if (refused) {
+            connected_ = false;
+            state_     = opentm::tm_core::tcp_connection::state::disconnected;
+            emit debugger_refused(handle_);
+            return;
+        }
+        debugger_id_.clear();
+        connect_now();
+        emit debugger_claimed();
+    };
+    rpc_.call(QStringLiteral("debug.claim"), {{"target", handle_}, {"id", debugger_id_}, {"take", take_over_}}, [on_answer](bool ok, const QJsonObject& r, const QString&) {
+        on_answer(ok && !r.value("claimed").toBool(true));
+    });
+    QTimer::singleShot(answer_ms, this, [on_answer] { on_answer(false); });
 }
 
 void remote_session::send_connect() {
@@ -319,6 +353,7 @@ void remote_session::send_connect() {
 
 void remote_session::disconnect_from_target() {
     connect_when_open_ = false;
+    ++claims_;
     connected_ = session_ready_ = agent_up_ = false;
     send(QStringLiteral("target.disconnect"));
 }
@@ -412,6 +447,14 @@ void remote_session::on_event(const QString& target, const QString& name, const 
     reply_is_ours_ = p.value("yours").toBool(true);   // a server from before this does not tell
     if (name == QLatin1String("target_renamed")) {
         record_.name = p.value("name").toString();
+        return;
+    }
+    if (name == QLatin1String("debugger_taken_over")) {
+        emit debugger_taken_over();
+        return;
+    }
+    if (name == QLatin1String("debugger_show")) {
+        emit debugger_show_requested(p.value("token").toString());
         return;
     }
     if (name == QLatin1String("log")) {

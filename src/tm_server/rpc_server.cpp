@@ -90,6 +90,7 @@ QJsonObject rpc_server::status_json(const managed* m) {
         {"session_ready", m->session->is_session_ready()},
         {"agent_up", m->session->agent_is_up()},
         {"state", static_cast<int>(m->session->connection_state())},
+        {"debugger", m->debugger_id},
         {"tty_cursor", m->tty.size()}};
 }
 
@@ -677,6 +678,29 @@ void rpc_server::register_methods() {
             return out;
         };
 
+        add("debug.claim", false, true, false,
+            "Say that this client debugs the console, until it disconnects. Params: id, any text of its own, and [take] to take over from another one.",
+            [this](managed* m, const QJsonObject& p, QString& err) -> QJsonObject {
+                const auto id = p.value("id").toString();
+                if (id.isEmpty()) { err = QStringLiteral("id required"); return {}; }
+                // the same one on a new connection does not wait for the end of its old one
+                if (m->debugger && m->debugger_id != id) {
+                    if (!p.value("take").toBool()) return {{"claimed", false}, {"debugger", m->debugger_id}};
+                    emit log_message(QStringLiteral("[%1] another debugger takes over").arg(m->handle));
+                    send_event(m->debugger, m, QStringLiteral("debugger_taken_over"));
+                }
+                m->debugger    = current_client_;
+                m->debugger_id = id;
+                return {{"claimed", true}};
+            });
+
+        add("debug.show", false, true, false,
+            "Ask the client that debugs the console to show its window. [token] is the activation token of the desktop, if there is one.",
+            [this](managed* m, const QJsonObject& p, QString&) {
+                if (m->debugger) send_event(m->debugger, m, QStringLiteral("debugger_show"), {{"token", p.value("token").toString()}});
+                return QJsonObject{{"shown", m->debugger != nullptr}};
+            });
+
         add("debug.attach", true, true, true,
             "Point the debugger at a process. Every other debug verb needs this first.",
             [ack](managed* m, const QJsonObject& p, QString& err) -> QJsonObject {
@@ -931,6 +955,11 @@ void rpc_server::attach(QIODevice* dev) {
         clients_.removeAll(dev);
         buffers_.remove(dev);
         client_ids_.remove(dev);
+        for (auto* m : std::as_const(sessions_)) {
+            if (m->debugger != dev) continue;
+            m->debugger = nullptr;
+            m->debugger_id.clear();
+        }
         if (dev == owner_) {
             owner_ = nullptr;
             emit log_message(QStringLiteral("owner disconnected - shutting down"));
@@ -1012,6 +1041,11 @@ void rpc_server::send(QIODevice* dev, const QJsonObject& obj) {
     if (!dev || !dev->isWritable()) return;
     dev->write(QJsonDocument(obj).toJson(QJsonDocument::Compact));
     dev->write("\n");
+}
+
+void rpc_server::send_event(QIODevice* dev, const managed* m, const QString& name, const QJsonObject& params)
+{
+    send(dev, {{"event", name}, {"target", m->handle}, {"params", params}});
 }
 
 void rpc_server::broadcast_reply(const managed* m, const QString& name, QJsonObject params)

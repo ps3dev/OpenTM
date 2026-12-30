@@ -115,6 +115,8 @@ The consequence for a client: after one of these the target is **not** connected
 | `install_progress` / `install_finished` | percent, then the install path |
 | `process_ended` | a program has ended - `pid`, `killed`, `exit_code`. It comes for every program, while `processes` only has those that are fake-signed; for the others `exit_code` is always 0 |
 | `debug_process` | the debugger looks at another process - `pid` |
+| `debugger_taken_over` | only to the client that debugged the console: another one does now |
+| `debugger_show` | only to the client that debugs the console: it is to show its window - `token` |
 | `debug_memory` / `debug_memory_failed` | reply to `debug.read_memory` - `address`, `data` as hex, shorter if the end cannot be read / `status` |
 | `debug_memory_written` | reply to `debug.write_memory` - `address`, `status` |
 | `debug_registers` | reply to `debug.read_registers` - `thread`, `pc`, `lr`, `ctr`, `cr`, `xer`, `fpscr`, `gpr[]`; `gpr_mask` and `spr_mask` say which of them the console delivered |
@@ -152,7 +154,9 @@ Call `server.methods` for the live list - each entry reports whether it mutates,
 | method | notes |
 |---|---|
 | `target.close` | |
-| `target.status` | host/port/type/state, tty cursor; `agent_up` is false also if the console did not tell |
+| `target.status` | host/port/type/state, tty cursor; `agent_up` is false also if the console did not tell; `debugger` is the `id` of the client that debugs it, or empty |
+| `debug.claim` | `id`, `[take]` -> `claimed`: this client debugs the console from now on, until it disconnects. If another one does, `claimed` is false, unless `take` takes over from it |
+| `debug.show` | `[token]` -> `shown`: asks the client that debugs the console to show its window |
 | `target.connect` | |
 | `target.disconnect` | |
 | `target.serve_dir` | `dir` - the host directory exposed as `/app_home/` |
@@ -172,7 +176,7 @@ The per-process calls take `pid`, accepted either as a number or as a `"0x010104
 
 **Debugging** - one process per target, shared by all clients
 
-`debug.attach` comes first. Addresses, thread ids and values are hex strings; a `status` in the events is the result of the console, 0 = it worked.
+`debug.claim` keeps other debuggers away that ask for it as well; the other calls work without it. `debug.attach` comes first. If the process is attached already, `debug_breakpoint_added` and `debug_watchpoint` tell what is set in it. Addresses, thread ids and values are hex strings; a `status` in the events is the result of the console, 0 = it worked.
 
 | method | parameters |
 |---|---|

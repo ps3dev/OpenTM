@@ -777,7 +777,7 @@ TEST_CASE("the program named on the command line is the one that is debugged", "
 
     REQUIRE(wait_for([&] { return says(w, "waiting for game to start"); }));   // a.self is not touched
     CHECK_FALSE(server.methods.contains("thread.list"));
-    CHECK(server.methods.filter("debug.").isEmpty());
+    CHECK(server.methods.filter("debug.") == QStringList{"debug.claim"});
 
     SECTION("it starts later") {
         server.now_running({});

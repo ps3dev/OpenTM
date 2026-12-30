@@ -37,6 +37,9 @@ private:
         QString     handle;
         QString     name;
         QStringList tty;
+        QIODevice*  debugger = nullptr;   // the client that debugs here
+        QString     debugger_id;
+        QList<QIODevice*> show_asked_by;  // who waits for it to show its window
     };
 
     struct method {
@@ -62,6 +65,7 @@ private:
     void handle_line(QIODevice* dev, const QByteArray& line);
 
     void send(QIODevice* dev, const QJsonObject& obj);
+    void send_event(QIODevice* dev, const managed* m, const QString& name, const QJsonObject& params = {});
     // the same, and tells each client whether it asked for this
     void broadcast_reply(const managed* m, const QString& name, QJsonObject params);
     void broadcast_event(const QString& target, const QString& name, const QJsonObject& params);

@@ -19,6 +19,8 @@ command_line read_command_line(const QStringList& arguments, const QList<target_
         "owns, so the target manager and the debugger can hold the same console "
         "at once. A console only accepts one registration per connection, so "
         "--standalone will be refused a session while the target manager has one.\n\n"
+        "A console has one debugger window. If there is one already, it is shown "
+        "instead of another one, or with --load and --process you are asked.\n\n"
         "  opentm_dbg --target PS3Dev --load build/game.self --reset -- arg1 arg2\n"
         "  opentm_dbg --target PS3Dev --process game"));
 

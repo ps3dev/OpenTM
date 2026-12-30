@@ -16,6 +16,10 @@ public:
     // for a program without settings of its own: what the server has for the console stays as it is
     void keep_server_settings(bool on) { keep_server_settings_ = on; }
 
+    // For a debugger: connects only if no other one debugs the console, or takes it over from that one. Say it before connecting.
+    // Goes on without an answer too, as a server from before this has none.
+    void claim_for_debugger(const QString& id, bool take_over);
+
     bool attach_tcp(const QString& host, quint16 port);
     bool attach_local(const QString& name);
     bool is_attached() const { return rpc_.is_connected(); }
@@ -93,10 +97,15 @@ public:
 
 signals:
     void server_lost(QString reason);
+    void debugger_claimed();
+    void debugger_refused(QString handle);   // not connected: another one debugs it
+    void debugger_taken_over();              // by another one
+    void debugger_show_requested(QString activation_token);
 
 private:
     void wire_events();
     void send_connect();
+    void claim_then_connect(bool then_ask_status);
     void refresh_status();
     void check_server_build();
     void adopt_state(const QJsonObject& r);
@@ -113,6 +122,9 @@ private:
     open_state    open_state_ = open_state::none;
     quint64       open_id_ = 0;              // tells the answer to the last target.open from older ones
     bool          connect_when_open_ = false;
+    QString       debugger_id_;              // empty = not a debugger, or claimed already
+    bool          take_over_ = false;
+    quint64       claims_    = 0;            // tells the answer to the last claim from older ones
     QString       open_error_;
     bool          connected_     = false;
     bool          session_ready_ = false;

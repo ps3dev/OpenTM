@@ -45,6 +45,7 @@
 #include <QStatusBar>
 #include <QToolBar>
 #include <QToolButton>
+#include <QUuid>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -52,11 +53,21 @@
 #include <memory>
 #include <utility>
 
+#ifdef Q_OS_WIN
+#define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace opentm::tm_ui {
 
 static constexpr int restart_limit_ms = 125000;
 static constexpr int server_reply_ms  = 3000;
+static constexpr int show_ms          = 2000;   // for another debugger to show its window
 static constexpr int look_again_ms    = 1000;
+static constexpr int decide_ms        = 4000;   // the window does not stay hidden for longer
 static constexpr int no_answer_ms     = 8000;   // a console that is there answers within a second
 
 namespace {
@@ -98,7 +109,7 @@ window_layout layout_in_settings(int version = 5) {
 
 } // namespace
 
-debugger_window::debugger_window(const session_backend& backend, const target_record& target, const startup_request& startup, QWidget* parent) : QMainWindow(parent), backend_(backend), target_(target), startup_(startup)
+debugger_window::debugger_window(const session_backend& backend, const target_record& target, const startup_request& startup, QWidget* parent) : QMainWindow(parent), backend_(backend), target_(target), debugger_id_(QUuid::createUuid().toString(QUuid::WithoutBraces)), startup_(startup)
 {
     const bool named = !target_.host.isEmpty();   // on the command line
     choose_first_target();
@@ -110,6 +121,8 @@ debugger_window::debugger_window(const session_backend& backend, const target_re
         look_again_->start(look_again_ms);
     }
     if (backend_.k != session_backend::kind::in_process) {
+        deciding_ = true;
+        QTimer::singleShot(decide_ms, this, [this] { if (!QApplication::activeModalWidget()) decide_start(true); });
         attach_at_start(named);
     } else if (named || (!startup_.is_empty() && !target_.host.isEmpty())) {
         attach();
@@ -221,6 +234,12 @@ bool debugger_window::may_close() {
         const auto answer = box.ask();
         if (answer == close_question::answer::stay) return false;
         what = answer == close_question::answer::disconnect ? close_decision::end_all : close_decision::leave_running;
+        if (what == close_decision::end_all) {
+            // while the question was open, another debugger can have taken over, or someone else has come
+            const auto* still = qobject_cast<const remote_session*>(session_);
+            const auto now = ask_server_usage(backend_, still && still->is_attached() ? 1 : 0);
+            if (!session_ || now.others > 0) what = close_decision::leave_running;
+        }
     }
     if (what == close_decision::leave_running) return true;
 
@@ -408,7 +427,7 @@ void debugger_window::ask_for_address() {
     if (!r) return;
     const auto stored = stored_targets();
     const int  row    = find_target(stored, *r);
-    select_target(row >= 0 ? stored[row] : *r);
+    choose_target(row >= 0 ? stored[row] : *r);
 }
 
 void debugger_window::fill_target_menu() {
@@ -418,7 +437,7 @@ void debugger_window::fill_target_menu() {
 
     auto shown = stored_targets();
     const auto add = [this](const target_record& r, bool selected) {
-        auto* a = target_menu_->addAction(menu_text(r), this, [this, r] { select_target(r); });
+        auto* a = target_menu_->addAction(menu_text(r), this, [this, r] { choose_target(r); });
         a->setCheckable(true);
         a->setChecked(selected);
         target_group_->addAction(a);
@@ -447,6 +466,7 @@ void debugger_window::ask_open_targets(std::function<void(bool ok)> done) {
         return;
     }
     open_targets_.clear();   // without an answer, nothing is known about it
+    debugged_.clear();
     auto* probe = new rpc_client(this);
     const bool ok = (backend_.k == session_backend::kind::remote_local) ? probe->connect_local(backend_.local_name) : probe->connect_tcp(backend_.host, backend_.port);
     if (!ok) {
@@ -460,6 +480,7 @@ void debugger_window::ask_open_targets(std::function<void(bool ok)> done) {
         probe->deleteLater();
         if (called) {
             open_targets_.clear();   // another question may have been answered meanwhile
+            debugged_.clear();
             for (const auto& v : reply.value(QStringLiteral("targets")).toArray()) {
                 const auto o = v.toObject();
                 target_record r;
@@ -470,6 +491,8 @@ void debugger_window::ask_open_targets(std::function<void(bool ok)> done) {
                 r.file_server_dir = o.value(QStringLiteral("serve_dir")).toString();
                 if (const auto t = opentm::tm_core::target_type_from_string(o.value(QStringLiteral("type")).toString().toStdString())) r.type = *t;
                 open_targets_ << r;
+                const auto debugger = o.value(QStringLiteral("debugger")).toString();
+                if (!debugger.isEmpty() && debugger != debugger_id_) debugged_ << r.id;
             }
         }
         done(called);
@@ -500,8 +523,14 @@ void debugger_window::attach_at_start(bool named) {
         }
         show_target();
         fill_target_menu();
-        if (named || only_one || (!startup_.is_empty() && !target_.host.isEmpty())) open_session();
-        else if (!startup_.is_empty()) set_state(tr("choose a console with Tools > Select Target, then attach"));
+        // several are open, and the last one that was selected is the one another window has
+        const bool of_other = startup_.is_empty() && !target_.host.isEmpty() && is_debugged_elsewhere(target_);
+        if (named || only_one || of_other || (!startup_.is_empty() && !target_.host.isEmpty())) {
+            open_session();
+            return;
+        }
+        if (!startup_.is_empty()) set_state(tr("choose a console with Tools > Select Target, then attach"));
+        decide_start(true);
     });
 }
 
@@ -543,7 +572,7 @@ void debugger_window::attach() {
     });
 }
 
-void debugger_window::open_session() {
+void debugger_window::open_session(bool take_over) {
     // attaching sends the directory along, which would reset the one another program chose
     for (const auto& r : std::as_const(open_targets_)) {
         if (same_address(r, target_) && !r.file_server_dir.isEmpty()) target_.file_server_dir = r.file_server_dir;
@@ -566,6 +595,7 @@ void debugger_window::open_session() {
         append_log(tr("!! %1").arg(err));
         set_state(tr("no session"));
         refresh_buttons();
+        decide_start(true);
         return;
     }
     if (!backend_.fallback_reason.isEmpty()) {
@@ -584,7 +614,15 @@ void debugger_window::open_session() {
         break;
     }
 
-    if (auto* remote = qobject_cast<remote_session*>(session_)) remote->keep_server_settings(true);
+    if (auto* remote = qobject_cast<remote_session*>(session_)) {
+        remote->keep_server_settings(true);
+        remote->claim_for_debugger(debugger_id_, take_over);
+        // the questions run an event loop, which must not happen inside the reply handler
+        connect(remote, &remote_session::debugger_refused, this, [this](const QString& handle) { QTimer::singleShot(0, session_, [this, handle] { meet_other_debugger(handle); }); });
+        connect(remote, &remote_session::debugger_claimed, this, [this] { decide_start(true); });
+        connect(remote, &remote_session::debugger_taken_over, this, &debugger_window::on_taken_over);
+        connect(remote, &remote_session::debugger_show_requested, this, &debugger_window::show_in_front);
+    }
     link_ = link_state::connecting;
     wire_session();
     session_->set_target(target_);
@@ -602,6 +640,135 @@ void debugger_window::open_session() {
         ask_for_process_list();
     }
     refresh_buttons();
+}
+
+void debugger_window::decide_start(bool stays, const QString& why) {
+    if (std::exchange(deciding_, false)) emit start_decided(stays, why);
+}
+
+void debugger_window::show_in_front(const QString& token) {
+    // Qt reads it when the window is activated; Wayland gives no focus without it
+    if (!token.isEmpty()) qputenv("XDG_ACTIVATION_TOKEN", token.toUtf8());
+    setWindowState((windowState() & ~Qt::WindowMinimized) | Qt::WindowActive);
+    show();
+    raise();
+    activateWindow();
+    QApplication::alert(this);   // where a program may not take the focus
+}
+
+bool debugger_window::is_debugged_elsewhere(const target_record& r) const {
+    return std::any_of(open_targets_.cbegin(), open_targets_.cend(), [&](const target_record& o) { return same_address(o, r) && debugged_.contains(o.id); });
+}
+
+debugger_window::other_debugger debugger_window::ask_about_other(const target_record& r, bool responds) {
+    const auto text = responds ? tr("%1 is already being debugged in another window.") : tr("%1 is already being debugged in another window, which does not respond.");
+    QMessageBox box(QMessageBox::Question, tr("OpenTM Debugger"), text.arg(shown_name(r)), QMessageBox::Cancel, isVisible() ? this : nullptr);
+    box.setInformativeText(tr("Taking over detaches that window. The program is not ended and keeps its breakpoints, and the connection to the console stays."));
+    auto* show = responds ? box.addButton(tr("Show That Window"), QMessageBox::AcceptRole) : nullptr;
+    auto* take = box.addButton(tr("Take Over"), QMessageBox::DestructiveRole);
+    if (show) box.setDefaultButton(show);
+    else box.setDefaultButton(QMessageBox::Cancel);
+    box.exec();
+    return show && box.clickedButton() == show ? other_debugger::show : box.clickedButton() == take ? other_debugger::take_over : other_debugger::cancel;
+}
+
+void debugger_window::show_other(const QString& handle, std::function<void(show_result)> done) {
+#ifdef Q_OS_WIN
+    AllowSetForegroundWindow(ASFW_ANY);   // only the program that has the focus can give it away
+#endif
+    auto* probe = new rpc_client(this);
+    const bool ok = (backend_.k == session_backend::kind::remote_local) ? probe->connect_local(backend_.local_name) : probe->connect_tcp(backend_.host, backend_.port);
+    if (!ok) {
+        probe->deleteLater();
+        done(show_result::no_debugger);
+        return;
+    }
+    // done may ask a question, which must not happen inside the reply handler
+    const auto finish = [this, probe, done = std::move(done), answered = std::make_shared<bool>(false)](show_result r) {
+        if (std::exchange(*answered, true)) return;
+        probe->deleteLater();
+        QTimer::singleShot(0, this, [done, r] { done(r); });
+    };
+    QTimer::singleShot(server_reply_ms, probe, [finish] { finish(show_result::no_debugger); });
+    // the server only passes it on, the other debugger itself tells when it has done it
+    connect(probe, &rpc_client::event_received, probe, [finish, handle](const QString& target, const QString& name) {
+        if (target == handle && name == QLatin1String("debugger_shown")) finish(show_result::shown);
+    });
+    probe->call(QStringLiteral("debug.show"), {{"target", handle}, {"token", qEnvironmentVariable("XDG_ACTIVATION_TOKEN")}},
+                [finish, probe](bool called, const QJsonObject& r, const QString&) {
+                    if (called && r.value(QStringLiteral("asked")).toBool()) QTimer::singleShot(show_ms, probe, [finish] { finish(show_result::no_response); });
+                    else finish(show_result::no_debugger);
+                });
+}
+
+// the session server did not let us have the console
+void debugger_window::meet_other_debugger(const QString& handle) {
+    const bool at_start = deciding_;
+    const bool plain    = at_start && startup_.is_empty();
+    drop_session();
+    set_state(tr("%1 is being debugged in another window").arg(shown_name(target_)));
+    append_log(tr("-- %1 is being debugged in another window").arg(shown_name(target_)));
+
+    const auto answer = plain ? other_debugger::show : ask_about_other(target_);
+    if (answer == other_debugger::take_over) {
+        open_session(true);
+    } else if (answer == other_debugger::cancel) {
+        decide_start(false);
+    } else {
+        asking_server_ = true;
+        refresh_buttons();
+        show_other(handle, [this, at_start](show_result r) {
+            asking_server_ = false;
+            refresh_buttons();
+            if (r == show_result::shown) {
+                decide_start(false, tr("%1 is already being debugged, showing that window").arg(shown_name(target_)));
+            } else if (r == show_result::no_response) {
+                if (ask_about_other(target_, false) == other_debugger::take_over) open_session(true);
+                else decide_start(false);
+            } else if (at_start) {
+                open_session();   // it has let go meanwhile
+            }
+        });
+    }
+}
+
+// The program and the connection now belong to the other window, so nothing is cleaned up here.
+void debugger_window::on_taken_over() {
+    const auto name = shown_name(target_);
+    startup_ = {};
+    drop_session();
+    append_log(tr("-- another debugger has taken over %1, this window is detached").arg(name));
+    set_state(tr("detached, another debugger has taken over %1").arg(name));
+    if (std::exchange(closes_when_detached_, false)) {
+        ends_background_ = false;   // the other one needs it
+        close();
+    }
+}
+
+void debugger_window::choose_target(const target_record& r) {
+    if (!can_attach()) return;
+    if (!is_debugged_elsewhere(r)) {
+        select_target(r);
+        return;
+    }
+    const auto answer = ask_about_other(r);
+    if (!can_attach() || answer == other_debugger::cancel) return;
+    if (answer == other_debugger::take_over) {
+        select_target(r);
+        open_session(true);
+        return;
+    }
+    for (const auto& o : std::as_const(open_targets_)) {
+        if (!same_address(o, r)) continue;
+        show_other(o.id, [this, r](show_result result) {
+            if (result == show_result::shown || !can_attach()) return;
+            const bool take = result == show_result::no_response;
+            if (take && (ask_about_other(r, false) != other_debugger::take_over || !can_attach())) return;
+            select_target(r);
+            if (take) open_session(true);
+        });
+        return;
+    }
 }
 
 void debugger_window::detach() {
@@ -1072,6 +1239,7 @@ void debugger_window::wire_session() {
             finish_detach();
             return;
         }
+        decide_start(true);
         link_  = link_state::down;
         // what runs after a restart is another process, even with the same id
         ready_ = false;

@@ -48,6 +48,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN pip3 install --no-cache-dir "cmake>=3.25" "aqtinstall==3.3.0"
 
 # The Qt 6.2 of Ubuntu crashes on some saved window layouts. The macOS package has this version, too.
+# linux_gcc_64 is x86-64, the only one we publish; for ARM it is linux_arm64 and linux_gcc_arm64.
 ARG QT_VERSION=6.10.3
 RUN aqt install-qt linux desktop "${QT_VERSION}" linux_gcc_64 --outputdir /opt/qt --archives qtbase qtsvg qtwayland icu \
     && ln -s "/opt/qt/${QT_VERSION}/gcc_64" /opt/qt/current

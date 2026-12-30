@@ -43,6 +43,8 @@ ctest --preset linux-debug
 
 `build.sh` is the equivalent of `build.bat`: `./build.sh release run`.
 
+Qt 6.2, the one of Ubuntu 22.04, crashes at the start if several screens are connected and a floating panel was saved at a position that is on none of them. Use a newer Qt, 6.8.3 and 6.10.3 do not crash, or delete the saved layout: the line `state=` in `~/.config/OpenTM/OpenTM.conf`, for `opentm_dbg` the line `panes=` in `OpenTM Debugger.conf` beside it. The packages have Qt 6.10.3.
+
 `linux-debug-vcpkg` takes everything from vcpkg instead of the system, and needs `VCPKG_ROOT`.
 
 ## macOS

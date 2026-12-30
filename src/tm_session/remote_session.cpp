@@ -533,6 +533,12 @@ void remote_session::on_event(const QString& target, const QString& name, const 
         for (int i = 0; i < gprs.size() && i < static_cast<int>(regs.gpr.size()); ++i) {
             regs.gpr[static_cast<std::size_t>(i)] = hex_value(gprs.at(i));
         }
+        // an older server does not send these
+        const auto fprs = p.value("fpr").toArray();
+        regs.fpr_mask = static_cast<std::uint32_t>(hex_value(p.value("fpr_mask")));
+        for (int i = 0; i < fprs.size() && i < static_cast<int>(regs.fpr.size()); ++i) {
+            regs.fpr[static_cast<std::size_t>(i)] = hex_value(fprs.at(i));
+        }
         emit debug_registers_ready(regs.thread_id, regs);
     } else if (name == QLatin1String("debug_registers_written")) {
         emit debug_registers_written(hex_value(p.value("thread")), static_cast<quint32>(num(p.value("status"))));

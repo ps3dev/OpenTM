@@ -10,6 +10,7 @@ add_executable(tm_core_tests
     test_ppc_stack.cpp
     test_elf_symbols.cpp
     test_dwarf_line.cpp
+    test_debug_info.cpp
     test_source_lookup.cpp
     test_line_step.cpp
     test_tsmp_codec.cpp
@@ -62,7 +63,7 @@ target_include_directories(tm_core_tests PRIVATE
 )
 
 add_dependencies(tm_core_tests opentm_cli)
-target_compile_definitions(tm_core_tests PRIVATE OPENTM_CLI="$<TARGET_FILE:opentm_cli>")
+target_compile_definitions(tm_core_tests PRIVATE OPENTM_CLI="$<TARGET_FILE:opentm_cli>" OPENTM_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 
 opentm_use_build_info(tm_core_tests)
 opentm_target_speedup(tm_core_tests GUI CATCH2)

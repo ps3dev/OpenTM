@@ -32,6 +32,9 @@ add_library(tm_core STATIC
     elf_image.h
     dwarf_line.cpp
     dwarf_line.h
+    dwarf_reader.h
+    debug_info.cpp
+    debug_info.h
     source_lookup.cpp
     source_lookup.h
     line_step.cpp

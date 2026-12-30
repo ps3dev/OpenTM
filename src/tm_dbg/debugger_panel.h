@@ -53,6 +53,7 @@ public:
     QToolBar* run_toolbar() const { return toolbar_; }
     // the pane with the disassembly has come into view
     void on_disassembly_shown();
+    void on_code_panes_changed() { refresh_breakpoint_button(); }   // the source or the disassembly is shown or hidden
 
     void append_log_line(const QString& line);
     bool load_symbols(const QString& path, QString* error = nullptr);
@@ -102,6 +103,7 @@ private:
     void build_ui();
     void add_pane(const QString& title, const QString& id, QWidget* body);
     void refresh_actions();
+    void refresh_breakpoint_button();
     void go_to_address();
     void show_code_at(quint64 address, quint64 source_address = 0);
     void show_source_at(quint64 address);
@@ -113,6 +115,7 @@ private:
     void toggle_breakpoint_here();
     void toggle_breakpoint();
     bool disassembly_on_screen() const;
+    bool source_on_screen() const;
     void step_into();
     void step_over();
     void step_out();

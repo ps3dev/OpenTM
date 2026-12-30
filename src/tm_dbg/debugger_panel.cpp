@@ -137,7 +137,7 @@ void debugger_panel::build_ui() {
 
     bar->addSeparator();
     // F9 belongs to the panes, as it is for the one the cursor is in
-    bp_btn_ = button(QStringLiteral("breakpoint"), tr("Toggle Breakpoint"), tr("Set or remove a breakpoint at the selected instruction, or at the line with the cursor while the Disassembly is hidden"), QKeySequence(Qt::Key_F9));
+    bp_btn_ = button(QStringLiteral("breakpoint"), tr("Toggle Breakpoint"), tr("Set or remove a breakpoint at the selected instruction, or at the line with the cursor in the source while the Disassembly is hidden"), QKeySequence(Qt::Key_F9));
 
     auto* spacer = new QWidget(this);
     spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
@@ -313,6 +313,7 @@ void debugger_panel::build_ui() {
 
 // neither hidden nor behind another tab
 bool debugger_panel::disassembly_on_screen() const { return code_view_->isVisible() && !code_view_->visibleRegion().isEmpty(); }
+bool debugger_panel::source_on_screen() const { return source_->isVisible() && !source_->visibleRegion().isEmpty(); }
 
 void debugger_panel::on_disassembly_shown() {
     if (!std::exchange(scroll_when_shown_, false)) return;
@@ -432,7 +433,7 @@ void debugger_panel::refresh_actions() {
     step_into_btn_->setEnabled(have_pc);
     step_over_btn_->setEnabled(have_pc);
     step_out_btn_->setEnabled(have_pc && has_symbols());
-    bp_btn_->setEnabled(live && (selected_address() != 0 || (have_threads && !source_->file().isEmpty())));
+    refresh_breakpoint_button();
     address_edit_->setEnabled(live);
 
     if (!supported_) return;
@@ -833,9 +834,16 @@ void debugger_panel::redraw_disassembly() {
 }
 
 // the button in the toolbar, which has to guess what is meant
+// Only for what can be seen: the selected instruction, or else the line with the cursor.
+void debugger_panel::refresh_breakpoint_button() {
+    const bool instruction = selected_address() != 0 && disassembly_on_screen();
+    const bool line        = !process_threads().isEmpty() && !source_->file().isEmpty() && source_on_screen();
+    bp_btn_->setEnabled(supported_ && (instruction || line));
+}
+
 void debugger_panel::toggle_breakpoint() {
     if (disassembly_on_screen() && selected_address() != 0) toggle_breakpoint_here();
-    else if (!source_->toggle_breakpoint_at_cursor()) toggle_breakpoint_here();
+    else if (source_on_screen()) source_->toggle_breakpoint_at_cursor();
 }
 
 void debugger_panel::toggle_breakpoint_here() {
@@ -1106,8 +1114,11 @@ void debugger_panel::on_running_changed(bool running) {
         return;
     }
     running_ = running;
-    if (running) stopped_ = false;
-    if (running) variables_->set_waiting();
+    if (running) {
+        stopped_ = false;
+        source_->forget_no_source();
+        variables_->set_waiting();
+    }
     refresh_source();
     refresh_actions();
 }
@@ -1378,6 +1389,7 @@ void debugger_panel::on_session_invalidated() {
     pc_        = 0;
     thread_id_ = 0;
     code_view_->clear();
+    source_->forget_no_source();
     regs_view_->setRowCount(0);
     threads_view_->clear();
     refresh_actions();

@@ -290,10 +290,10 @@ void source_panel::say_no_source(const QString& why) {
     no_source_->show();
 }
 
-bool source_panel::toggle_breakpoint_at_cursor() {
-    if (shown_path_.isEmpty()) return false;
-    emit breakpoint_toggled(file_, view_->textCursor().blockNumber() + 1);
-    return true;
+void source_panel::forget_no_source() { no_source_->hide(); }
+
+void source_panel::toggle_breakpoint_at_cursor() {
+    if (!shown_path_.isEmpty()) emit breakpoint_toggled(file_, view_->textCursor().blockNumber() + 1);
 }
 
 void source_panel::set_current(const QString& file, int line) {

@@ -47,6 +47,7 @@ bool line_table::parse(const elf_image& elf, std::string* error) {
     if (section.empty()) {
         if (error) *error = "this image has no .debug_line, so it was built without -g";
         rows_.clear();
+        files_.clear();
         return false;
     }
     return parse_section(section, error);
@@ -54,6 +55,7 @@ bool line_table::parse(const elf_image& elf, std::string* error) {
 
 bool line_table::parse_section(std::span<const std::byte> section, std::string* error) {
     rows_.clear();
+    files_.clear();
     if (section.empty()) {
         if (error) *error = "no .debug_line data";
         return false;
@@ -67,7 +69,7 @@ bool line_table::parse_section(std::span<const std::byte> section, std::string* 
         const auto unit_end = at + 4 + unit_length;
         if (unit_end > section.size()) break;
 
-        if (!run_unit(section.subspan(at, unit_end - at), error)) {
+        if (!run_unit(section.subspan(at, unit_end - at), at, error)) {
             // .
         }
         at = unit_end;
@@ -99,7 +101,7 @@ bool line_table::parse_section(std::span<const std::byte> section, std::string* 
     return true;
 }
 
-bool line_table::run_unit(std::span<const std::byte> unit, std::string* error) {
+bool line_table::run_unit(std::span<const std::byte> unit, std::uint64_t start, std::string* error) {
     reader r{unit, 0};
     r.be32();
     const auto version = r.be16();
@@ -147,6 +149,9 @@ bool line_table::run_unit(std::span<const std::byte> unit, std::string* error) {
         const auto dir = (f.dir < dirs.size()) ? dirs[f.dir] : std::string();
         return normal_path(join(dir, f.name));
     };
+
+    auto& names = files_[start];
+    for (std::size_t i = 0; i < files.size(); ++i) names.push_back(i == 0 ? std::string() : file_name(i));
 
     struct state {
         std::uint64_t address = 0;
@@ -222,6 +227,11 @@ bool line_table::run_unit(std::span<const std::byte> unit, std::string* error) {
         }
     }
     return true;
+}
+
+std::string line_table::file_name(std::uint64_t unit, std::uint64_t number) const {
+    const auto it = files_.find(unit);
+    return it != files_.end() && number < it->second.size() ? it->second[static_cast<std::size_t>(number)] : std::string();
 }
 
 std::optional<source_location> line_table::find(std::uint64_t address) const {

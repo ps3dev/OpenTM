@@ -39,6 +39,7 @@ std::optional<std::string> plain_name(std::string_view s) {
     if (s.starts_with('L')) s.remove_prefix(1);
 
     std::string out;
+    std::string_view part;
     while (!s.empty() && s.front() >= '1' && s.front() <= '9') {
         std::size_t length = 0;
         while (!s.empty() && s.front() >= '0' && s.front() <= '9' && length < 10000) {
@@ -46,11 +47,17 @@ std::optional<std::string> plain_name(std::string_view s) {
             s.remove_prefix(1);
         }
         if (length > s.size()) return std::nullopt;
-        const auto part = s.substr(0, length);
+        part = s.substr(0, length);
         s.remove_prefix(length);
         if (!out.empty()) out += "::";
         out += part.starts_with("_GLOBAL__N") ? std::string_view("(anonymous)") : part;
         if (!nested) return out;
+    }
+    // a constructor or destructor has the name of its class
+    if (!out.empty() && s.size() > 2 && (s[0] == 'C' || s[0] == 'D') && s[1] >= '0' && s[1] <= '9' && s[2] == 'E') {
+        out += s[0] == 'C' ? "::" : "::~";
+        out += part;
+        return out;
     }
     if (out.empty() || !s.starts_with('E')) return std::nullopt;
     return out;

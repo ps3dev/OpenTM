@@ -377,6 +377,14 @@ struct maker {
         return out;
     }
 
+    static std::function<std::optional<std::uint64_t>(std::uint64_t, unsigned)> words_of(const variable_query& query) {
+        return [&query](std::uint64_t address, unsigned size) -> std::optional<std::uint64_t> {
+            std::vector<std::byte> bytes(std::min(size, 8u));
+            if (!query.memory || !query.memory(address, bytes)) return std::nullopt;
+            return big_endian(bytes);
+        };
+    }
+
     bool is_open(const std::string& key) const { return query.opened.contains(key); }
     bool is_hex(const std::string& key, bool above) const { return above || query.hexadecimal.contains(key); }
 
@@ -501,22 +509,43 @@ struct maker {
 
 } // namespace
 
-std::vector<variable_row> variable_rows(const debug_info& info, const frame_state& given, const variable_query& query) {
+std::vector<variable_row> variable_rows(const debug_info& info, const frame_state& given, const variable_query& query, std::size_t scope) {
     auto frame = given;
-    frame.memory = [&query](std::uint64_t address, unsigned size) -> std::optional<std::uint64_t> {
-        std::vector<std::byte> bytes(std::min(size, 8u));
-        if (!query.memory || !query.memory(address, bytes)) return std::nullopt;
-        return maker::big_endian(bytes);
-    };
+    frame.memory = maker::words_of(query);
     const maker make{info, frame, query};
     std::vector<variable_row> rows;
-    const auto function = info.function_name(frame.pc);
-    for (const auto& v : info.variables_at(frame.pc)) {
+    const auto functions = info.functions_at(frame.pc);
+    if (scope >= functions.size()) return rows;
+    for (const auto& v : info.variables_at(frame.pc, scope)) {
         // the name of the function is part of the key, but not of its rows
-        make.add_value(rows, function, v.name, v.type, make.place_of(info.locate(v, frame), info.type(v.type).size), false, 0);
-        rows.back().line = v.line;
+        const auto size = info.type(v.type).size;
+        make.add_value(rows, functions[scope].name, v.name, v.type, make.place_of(info.locate(v, frame), size), false, 0);
+        auto& r = rows.back();
+        r.line = v.line;
+        if (r.what != state::optimized_out || !v.is_argument) continue;
+        const auto then = info.locate_at_entry(v, frame);
+        if (then.result != value_location::state::known) continue;
+        if (const auto t = make.value_text(v.type, make.place_of(then, size), query.hexadecimal.contains(r.key)); t.what == state::known) r.at_entry = t.value;
     }
     return rows;
+}
+
+std::optional<variable_row> global_variables_row(const debug_info& info, std::uint64_t address, const variable_query& query) {
+    const auto globals = info.globals_at(address);
+    if (globals.empty()) return std::nullopt;
+    variable_row row;
+    row.key      = global_variables_key;
+    row.type     = info.source_name(address);
+    row.can_open = true;
+    if (!query.opened.contains(row.key)) return row;
+    frame_state nowhere;
+    nowhere.memory = maker::words_of(query);
+    const maker make{info, nowhere, query};
+    for (const auto& v : globals) {
+        make.add_value(row.children, row.key, v.name, v.type, make.place_of(info.locate(v, nowhere), info.type(v.type).size), false, 0);
+        row.children.back().line = v.line;
+    }
+    return row;
 }
 
 } // namespace opentm::tm_core

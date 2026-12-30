@@ -3,6 +3,7 @@
 #include "elf_image.h"
 
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
@@ -34,10 +35,14 @@ public:
 
     const std::vector<source_location>& rows() const noexcept { return rows_; }
 
+    // The name behind a number that .debug_info has. The unit is where its part of .debug_line starts.
+    std::string file_name(std::uint64_t unit, std::uint64_t number) const;
+
 private:
-    bool run_unit(std::span<const std::byte> unit, std::string* error);
+    bool run_unit(std::span<const std::byte> unit, std::uint64_t start, std::string* error);
 
     std::vector<source_location> rows_;// sorted by addy
+    std::map<std::uint64_t, std::vector<std::string>> files_;   // of each unit
 };
 
 } // namespace opentm::tm_core

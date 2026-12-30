@@ -1,5 +1,6 @@
 #include "debug_info.h"
 #include "dwarf_reader.h"
+#include "source_lookup.h"
 
 #include <algorithm>
 #include <limits>
@@ -15,7 +16,8 @@ enum tag : std::uint16_t {
     DW_TAG_union_type = 0x17, DW_TAG_inheritance = 0x1c, DW_TAG_ptr_to_member_type = 0x1f, DW_TAG_subrange_type = 0x21,
     DW_TAG_base_type = 0x24, DW_TAG_const_type = 0x26, DW_TAG_enumerator = 0x28, DW_TAG_subprogram = 0x2e,
     DW_TAG_variable = 0x34, DW_TAG_volatile_type = 0x35, DW_TAG_restrict_type = 0x37, DW_TAG_unspecified_type = 0x3b,
-    DW_TAG_rvalue_reference_type = 0x42, DW_TAG_atomic_type = 0x47,
+    DW_TAG_rvalue_reference_type = 0x42, DW_TAG_atomic_type = 0x47, DW_TAG_inlined_subroutine = 0x1d, DW_TAG_namespace = 0x39,
+    DW_TAG_call_site = 0x48, DW_TAG_call_site_parameter = 0x49, DW_TAG_GNU_call_site = 0x4109, DW_TAG_GNU_call_site_parameter = 0x410a,
 };
 
 enum attribute_name : std::uint16_t {
@@ -25,7 +27,11 @@ enum attribute_name : std::uint16_t {
     DW_AT_decl_line = 0x3b, DW_AT_declaration = 0x3c, DW_AT_encoding = 0x3e, DW_AT_external = 0x3f, DW_AT_frame_base = 0x40,
     DW_AT_specification = 0x47, DW_AT_type = 0x49, DW_AT_virtuality = 0x4c, DW_AT_ranges = 0x55, DW_AT_signature = 0x69, DW_AT_data_bit_offset = 0x6b,
     DW_AT_str_offsets_base = 0x72, DW_AT_addr_base = 0x73, DW_AT_rnglists_base = 0x74, DW_AT_loclists_base = 0x8c,
-    DW_AT_GNU_vector = 0x2107,
+    DW_AT_GNU_vector = 0x2107, DW_AT_stmt_list = 0x10, DW_AT_call_file = 0x58, DW_AT_call_line = 0x59, DW_AT_linkage_name = 0x6e,
+    DW_AT_MIPS_linkage_name = 0x2007, DW_AT_call_all_calls = 0x7a, DW_AT_call_all_source_calls = 0x7b, DW_AT_call_all_tail_calls = 0x7c,
+    DW_AT_call_return_pc = 0x7d, DW_AT_call_value = 0x7e, DW_AT_call_origin = 0x7f, DW_AT_call_tail_call = 0x82,
+    DW_AT_GNU_call_site_value = 0x2111, DW_AT_GNU_tail_call = 0x2115, DW_AT_GNU_all_tail_call_sites = 0x2116,
+    DW_AT_GNU_all_call_sites = 0x2117, DW_AT_GNU_all_source_call_sites = 0x2118,
 };
 
 enum form : std::uint16_t {
@@ -144,6 +150,7 @@ bool debug_info::parse(const elf_image& elf, std::string* error) {
         u.addresses      = base(DW_AT_addr_base);
         u.range_lists    = base(DW_AT_rnglists_base);
         u.location_lists = base(DW_AT_loclists_base);
+        u.lines          = base(DW_AT_stmt_list);
         if (const auto* low = root->find(DW_AT_low_pc)) u.low_pc = address_of(*low, u);
         auto described = *root;
         described.in = &u;
@@ -410,16 +417,55 @@ const debug_info::function* debug_info::function_at(std::uint64_t address, const
 
 bool debug_info::has_function(std::uint64_t address) const { return function_at(address) != nullptr; }
 
-std::string debug_info::function_name(std::uint64_t address) const {
-    const auto* f = function_at(address);
-    const auto e = f ? read_entry(f->entry) : std::nullopt;
-    return e ? name_of(*e) : std::string();
+void debug_info::add_scopes(const entry& parent, std::uint64_t address, int depth, std::vector<entry>& scopes) const {
+    if (depth > max_depth) return;
+    children(parent, [&](const entry& e) {
+        if ((e.tag != DW_TAG_lexical_block && e.tag != DW_TAG_inlined_subroutine) || !covers(ranges_of(e), address)) return true;
+        if (e.tag == DW_TAG_inlined_subroutine) scopes.push_back(e);
+        add_scopes(e, address, depth + 1, scopes);
+        return false;
+    });
 }
 
-std::vector<debug_variable> debug_info::variables_at(std::uint64_t address) const {
-    std::vector<debug_variable> arguments, locals;
+std::vector<debug_info::entry> debug_info::scopes_at(std::uint64_t address) const {
+    std::vector<entry> scopes;
     const auto* f = function_at(address);
-    if (const auto e = f ? read_entry(f->entry) : std::nullopt) add_variables(*e, address, 0, arguments, locals);
+    const auto e = f ? read_entry(f->entry) : std::nullopt;
+    if (!e) return scopes;
+    scopes.push_back(*e);
+    add_scopes(*e, address, 0, scopes);
+    std::reverse(scopes.begin(), scopes.end());
+    return scopes;
+}
+
+std::vector<debug_scope> debug_info::functions_at(std::uint64_t address) const {
+    std::vector<debug_scope> out;
+    for (const auto& e : scopes_at(address)) {
+        debug_scope s;
+        auto linked = inherited(e, DW_AT_linkage_name);
+        if (!linked) linked = inherited(e, DW_AT_MIPS_linkage_name);
+        const auto readable = linked ? plain_name(text(linked->first, *linked->second)) : std::nullopt;
+        s.name = readable && !readable->empty() ? *readable : name_of(e);
+        s.is_inlined = e.tag == DW_TAG_inlined_subroutine;
+        s.line_unit  = e.in->lines;
+        if (const auto* a = e.find(DW_AT_call_file)) s.file = a->number;
+        if (const auto* a = e.find(DW_AT_call_line)) s.line = static_cast<std::uint32_t>(a->number);
+        s.entry = e.at;
+        out.push_back(std::move(s));
+    }
+    return out;
+}
+
+std::vector<debug_variable> debug_info::variables_at(std::uint64_t address, std::size_t scope) const {
+    std::vector<debug_variable> arguments, locals;
+    if (const auto scopes = scopes_at(address); scope < scopes.size()) add_variables(scopes[scope], address, 0, arguments, locals);
+    // GCC gives those of an inlined function in any order, but the function itself has them as in the source
+    const auto place = [this](const debug_variable& v) {
+        const auto e = read_entry(v.entry);
+        const auto* origin = e ? e->find(DW_AT_abstract_origin) : nullptr;
+        return origin ? reference(*origin, *e->in).value_or(v.entry) : v.entry;
+    };
+    std::stable_sort(arguments.begin(), arguments.end(), [&](const auto& a, const auto& b) { return place(a) < place(b); });
     arguments.insert(arguments.end(), std::make_move_iterator(locals.begin()), std::make_move_iterator(locals.end()));
     return arguments;
 }
@@ -446,6 +492,156 @@ void debug_info::add_variables(const entry& parent, std::uint64_t address, int d
         }
         return true;
     });
+}
+
+void debug_info::add_globals(const entry& parent, const std::string& prefix, int depth, std::map<std::uint64_t, std::string>& declared, std::vector<debug_variable>& to) const {
+    if (depth > max_depth) return;
+    children(parent, [&](const entry& e) {
+        const bool is_space = e.tag == DW_TAG_namespace, is_class = is_structure(e.tag);
+        if (is_space || is_class) {
+            const auto name = name_of(e);
+            if (name != "std" && !name.starts_with("__")) add_globals(e, name.empty() ? prefix : prefix + name + "::", depth + 1, declared, to);
+            return true;
+        }
+        if (e.tag != DW_TAG_variable && !(is_structure(parent.tag) && e.find(DW_AT_external))) return true;
+        const auto name = name_of(e);
+        if (name.empty() || name.starts_with("__") || name.find('.') != std::string::npos) return true;   // from the compiler
+        if (e.find(DW_AT_declaration)) {
+            declared.emplace(e.at, prefix + name);   // it can be defined further down
+            return true;
+        }
+        debug_variable v;
+        v.name = prefix + name;
+        if (const auto* of = e.find(DW_AT_specification)) {
+            const auto at = reference(*of, *e.in);
+            if (const auto it = at ? declared.find(*at) : declared.end(); it != declared.end()) v.name = it->second;
+        }
+        const auto* location = e.find(DW_AT_location);
+        const bool is_there = location ? is_block(location->form) && !location->block.empty() : e.find(DW_AT_const_value) != nullptr;
+        if (!is_there) return true;
+        v.type = type_of(e);
+        if (const auto line = inherited(e, DW_AT_decl_line)) v.line = static_cast<std::uint32_t>(line->first.number);
+        v.entry = e.at;
+        // the linker has thrown it away
+        const auto place = locate_entry(e.at, {});
+        const bool is_gone = place.parts.size() == 1 && place.parts[0].place == value_location::where::memory && place.parts[0].number < 0x1000;
+        if (!is_gone) to.push_back(std::move(v));
+        return true;
+    });
+}
+
+std::vector<debug_variable> debug_info::globals_at(std::uint64_t address) const {
+    const unit* in = nullptr;
+    if (!function_at(address, &in)) return {};
+    auto& u = units_[static_cast<std::size_t>(in - units_.data())];
+    if (!u.globals) {
+        std::vector<debug_variable> found;
+        std::map<std::uint64_t, std::string> declared;
+        if (const auto root = read_entry(u, u.first)) add_globals(*root, {}, 0, declared, found);
+        std::stable_sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.name < b.name; });
+        u.globals = std::move(found);
+    }
+    return *u.globals;
+}
+
+std::string debug_info::source_name(std::uint64_t address) const {
+    const unit* in = nullptr;
+    const auto root = function_at(address, &in) ? read_entry(*in, in->first) : std::nullopt;
+    const auto path = root ? name_of(*root) : std::string();
+    return path.substr(path.find_last_of("/\\") + 1);
+}
+
+// Two entries are for the same function if this is the same: one can be the declaration in another source file.
+std::string debug_info::identity(const entry& e) const {
+    for (const auto name : {DW_AT_linkage_name, DW_AT_MIPS_linkage_name, DW_AT_name}) {
+        if (const auto a = inherited(e, name)) return text(a->first, *a->second);
+    }
+    return {};
+}
+
+std::optional<debug_info::entry> debug_info::call_site(const entry& parent, std::uint64_t back, int depth) const {
+    std::optional<entry> found;
+    if (depth > max_depth) return found;
+    children(parent, [&](const entry& e) {
+        if (e.tag == DW_TAG_call_site || e.tag == DW_TAG_GNU_call_site) {
+            const auto* a = e.find(e.tag == DW_TAG_call_site ? DW_AT_call_return_pc : DW_AT_low_pc);
+            if (a && address_of(*a, *e.in) == back) found = e;
+        } else if (e.tag == DW_TAG_lexical_block || e.tag == DW_TAG_inlined_subroutine) {
+            found = call_site(e, back, depth + 1);
+        }
+        return !found;
+    });
+    return found;
+}
+
+// A function that ends with a jump to another one can be entered again by such a jump. Then the call that is on the stack
+// is not the one that set its arguments. True as well if that is not known.
+bool debug_info::can_reach_itself(const entry& f) const {
+    bool is_described = false;
+    for (const auto name : {DW_AT_call_all_calls, DW_AT_call_all_source_calls, DW_AT_call_all_tail_calls, DW_AT_GNU_all_call_sites, DW_AT_GNU_all_source_call_sites, DW_AT_GNU_all_tail_call_sites}) {
+        is_described = is_described || f.find(name);
+    }
+    if (!is_described) return true;
+    bool jumps = false;
+    const std::function<void(const entry&, int)> look = [&](const entry& parent, int depth) {
+        if (depth > max_depth) return;
+        children(parent, [&](const entry& e) {
+            if (e.find(DW_AT_call_tail_call) || e.find(DW_AT_GNU_tail_call)) jumps = true;
+            else if (e.tag == DW_TAG_lexical_block || e.tag == DW_TAG_inlined_subroutine) look(e, depth + 1);
+            return !jumps;
+        });
+    };
+    look(f, 0);
+    return jumps;
+}
+
+value_location debug_info::value_at_entry(std::uint64_t number, const frame_state& frame, const function& f, int depth) const {
+    using state = value_location::state;
+    const value_location unknown;   // the function does not have it any more, so it is optimized out
+    const auto called  = read_entry(f.entry);
+    const auto* caller = frame.caller ? frame.caller() : nullptr;
+    const auto* from   = caller ? function_at(caller->pc) : nullptr;
+    const auto calling = from ? read_entry(from->entry) : std::nullopt;
+    if (!called || !calling || depth > 16 || can_reach_itself(*called)) return unknown;
+
+    const auto site = call_site(*calling, caller->pc + 1, 0);
+    if (!site) return unknown;
+    // it must be a call of this function, and not of one that has jumped here
+    const auto* origin = site->find(site->tag == DW_TAG_call_site ? DW_AT_call_origin : DW_AT_abstract_origin);
+    const auto at      = origin ? reference(*origin, *site->in) : std::nullopt;
+    const auto meant   = at ? read_entry(*at) : std::nullopt;
+    if (!meant || (meant->at != called->at && (identity(*meant).empty() || identity(*meant) != identity(*called)))) return unknown;
+
+    auto found = unknown;
+    children(*site, [&](const entry& e) {
+        if (e.tag != DW_TAG_call_site_parameter && e.tag != DW_TAG_GNU_call_site_parameter) return true;
+        const auto* place = e.find(DW_AT_location);
+        const auto* value = e.find(e.tag == DW_TAG_call_site_parameter ? DW_AT_call_value : DW_AT_GNU_call_site_value);
+        if (!place || !value || place->block.size() != 1 || std::to_integer<std::uint64_t>(place->block[0]) != 0x50 + number) return true;
+        // the expression gives the value itself, not where it is
+        found = evaluate(value->block, *e.in, *caller, from, depth + 1);
+        if (found.result != state::known) return false;
+        const auto& p = found.parts.front();
+        if (found.parts.size() != 1 || p.bit_size != 0 || !p.bytes.empty() || (p.place != value_location::where::memory && p.place != value_location::where::constant)) found = unknown;
+        else found.parts.front().place = value_location::where::constant;
+        return false;
+    });
+    return found;
+}
+
+value_location debug_info::locate_at_entry(const debug_variable& argument, const frame_state& frame) const {
+    const auto e  = argument.is_argument ? read_entry(argument.entry) : std::nullopt;
+    const auto* f = e ? function_at(frame.pc) : nullptr;
+    const auto* location = f ? e->find(DW_AT_location) : nullptr;
+    if (!location) return {};
+    const auto expression = expression_at(*location, *e->in, f->ranges.front().first);
+    if (!expression || expression->size() != 1) return {};
+    const auto op = std::to_integer<unsigned>((*expression)[0]);
+    if (op < 0x50 || op > 0x6f) return {};
+    // that of an inlined function is not in the register it has when the outer one is called
+    bool is_own = false;
+    if (const auto called = read_entry(f->entry)) children(*called, [&](const entry& c) { is_own = is_own || c.at == e->at; return !is_own; });
+    return is_own ? value_at_entry(op - 0x50u, frame, *f, 0) : value_location{};
 }
 
 value_location debug_info::locate(const debug_variable& variable, const frame_state& frame) const { return locate_entry(variable.entry, frame); }
@@ -537,7 +733,7 @@ value_location debug_info::evaluate(std::span<const std::byte> expression, const
     value_location out;
     const auto end_with = [](state s) { value_location v; v.result = s; return v; };
     if (expression.empty()) return out;
-    if (depth > 4) return end_with(state::not_supported);
+    if (depth > 16) return end_with(state::not_supported);   // a caller can have a value from its own caller
 
     dwarf_reader r{expression};
     std::vector<std::uint64_t> stack;
@@ -699,7 +895,14 @@ value_location debug_info::evaluate(std::span<const std::byte> expression, const
             break;
         case 0xa1: case 0xfb: stack.push_back(indexed_address(r.uleb(), u)); break;   // addrx
         case 0xa2: case 0xfc: stack.push_back(indexed_address(r.uleb(), u)); break;   // constx
-        case 0xa3: case 0xf3: return end_with(state::optimized_out);        // entry_value: what it was when the function was called
+        case 0xa3: case 0xf3: {                                             // entry_value: what a register was when the function was called
+            const auto what = bytes_of(r, r.uleb());
+            if (!f || what.size() != 1 || std::to_integer<unsigned>(what[0]) < 0x50 || std::to_integer<unsigned>(what[0]) > 0x6f) return end_with(state::optimized_out);
+            const auto value = value_at_entry(std::to_integer<unsigned>(what[0]) - 0x50u, frame, *f, depth + 1);
+            if (value.result != state::known) return value;
+            stack.push_back(value.parts.front().number);
+            break;
+        }
         default:              return end_with(state::not_supported);
         }
     }

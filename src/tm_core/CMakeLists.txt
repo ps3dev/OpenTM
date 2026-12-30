@@ -35,6 +35,8 @@ add_library(tm_core STATIC
     dwarf_reader.h
     debug_info.cpp
     debug_info.h
+    call_frames.cpp
+    call_frames.h
     variable_rows.cpp
     variable_rows.h
     source_lookup.cpp

@@ -122,7 +122,7 @@ TEST_CASE("debug info: the variables of an inner block and their values", "[debu
         INFO(build);
         const program p(build, "O0-simple");
         CHECK(p.info.has_function(p.at.frame.pc));
-        CHECK(p.info.function_name(p.at.frame.pc) == "simple");
+        CHECK(p.info.functions_at(p.at.frame.pc).back().name == "simple");
         CHECK(p.names(true) == strings{"number", "text", "where", "factor", "on", "paint"});
         // __func__ and such are not there, and the inner "number" comes last
         CHECK(p.names(false) == strings{"small", "letter", "middle", "large", "half", "scaled", "numbers", "grid", "here", "bits", "mixed", "last", "first", "run", "kept", "four", "sum", "i", "square", "number"});
@@ -170,7 +170,7 @@ TEST_CASE("debug info: this and the members of a class", "[debug_info]") {
     for (const auto& [build, place] : {std::pair("O0", "O0-area"), std::pair("O0-dwarf4", "O0-area"), std::pair("Og-dwarf4", "Og-area"), std::pair("O2", "O2-area"), std::pair("O2-dwarf2", "O2-area")}) {
         INFO(build);
         const program p(build, place);
-        CHECK(p.info.function_name(p.at.frame.pc) == "area");
+        CHECK(p.info.functions_at(p.at.frame.pc).back().name == "box::area");
         REQUIRE(p.names(true) == strings{"this"});
         const auto self = p.variable("this");
         CHECK(self.is_this);

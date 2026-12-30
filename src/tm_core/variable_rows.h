@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <set>
 #include <span>
 #include <string>
@@ -24,6 +25,7 @@ struct variable_row {
     std::string   value;   // only if known
     std::string   type;
     state         what = state::known;
+    std::string   at_entry;               // what an argument without a value was when the function was called, if that is known
     std::uint32_t line = 0;               // where a variable is declared
     bool          is_number = false;      // has a hexadecimal form
     bool          can_open = false;
@@ -39,7 +41,12 @@ struct variable_query {
 
 inline constexpr std::uint64_t elements_in_a_row = 100;   // of an array; a larger one has a row for each hundred
 
-// The variables of the function at frame.pc, first this and the other arguments. frame.memory is not used.
-std::vector<variable_row> variable_rows(const debug_info& info, const frame_state& frame, const variable_query& query);
+// The variables of the function at frame.pc, first this and the other arguments. scope is one of debug_info::functions_at():
+// 0 is the innermost inlined one. frame.memory is not used.
+std::vector<variable_row> variable_rows(const debug_info& info, const frame_state& frame, const variable_query& query, std::size_t scope = 0);
+
+// All global variables of the source file with this address in one row that can be opened, with the name of the file as its type.
+std::optional<variable_row> global_variables_row(const debug_info& info, std::uint64_t address, const variable_query& query);
+inline constexpr const char* global_variables_key = "::";
 
 } // namespace opentm::tm_core

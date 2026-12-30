@@ -41,7 +41,8 @@ struct recorded_stop {
         }
         frame.register_value = [this](unsigned number) -> std::optional<std::uint64_t> {
             const auto it = registers.find(number);
-            return number < 64 ? std::optional(it == registers.end() ? 0 : it->second) : std::nullopt;
+            if (it != registers.end()) return it->second;
+            return number < 64 ? std::optional<std::uint64_t>(0) : std::nullopt;   // 65 is lr
         };
         frame.memory = [this](std::uint64_t address, unsigned size) { return read(address, size); };
     }

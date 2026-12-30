@@ -23,3 +23,6 @@ build variables-O2-dwarf2 -O2 -gdwarf-2
 
 build names            -O0 -gdwarf-4
 build names-signatures -O0 -gdwarf-4 -fdebug-types-section
+
+build callers-Og -Og -gdwarf-4
+build callers-O2 -O2 -gdwarf-5

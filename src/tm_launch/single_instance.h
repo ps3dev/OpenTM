@@ -19,6 +19,10 @@ public:
 
     static QByteArray request(const QString& key, const QByteArray& line, int timeout_ms = 3000);
     static QString qualified(const QString& key);
+    // whether a program holds it, also one that does not answer
+    static bool is_taken(const QString& key);
+    // ends that program without asking it, for one that hangs; false if it is still there
+    static bool end_owner(const QString& key, int timeout_ms = 3000);
 
 signals:
     void request_received(QByteArray line, QLocalSocket* peer);

@@ -1,5 +1,6 @@
 #include <tm_ui/app_prefs.h>
 #include <tm_ui/app_style.h>
+#include "already_running.h"
 #include "main_window.h"
 
 #include <tm_launch/launch.h>
@@ -30,9 +31,14 @@ int main(int argc, char* argv[]) {
     p.process(app);
 
     opentm::tm_launch::single_instance instance;
-    if (!instance.acquire(QLatin1String(opentm::tm_launch::gui_socket))) {
-        opentm::tm_launch::single_instance::request(QLatin1String(opentm::tm_launch::gui_socket), "raise");
+    switch (opentm::tm_ui::ask_running_window(instance, QLatin1String(opentm::tm_launch::gui_socket))) {
+    case opentm::tm_ui::start_result::start:
+        break;
+    case opentm::tm_ui::start_result::shown:
+        out << "OpenTM is already running, showing that window" << Qt::endl;
         return 0;
+    case opentm::tm_ui::start_result::cancelled:
+        return 1;
     }
 
     opentm::tm_ui::session_backend backend;

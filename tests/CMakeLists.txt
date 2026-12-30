@@ -81,11 +81,14 @@ opentm_use_build_info(tm_test_server)
 add_executable(tm_dbg_tests
     test_debugger_window.cpp
     test_one_debugger.cpp
+    test_already_running.cpp
     fake_dex.h
     test_console_panel.cpp
     test_icons.cpp
     test_kernel_explorer.cpp
     qt_app.h
+    ${CMAKE_SOURCE_DIR}/src/tm_app/already_running.cpp
+    ${CMAKE_SOURCE_DIR}/src/tm_app/already_running.h
     ${CMAKE_SOURCE_DIR}/src/tm_app/panels/kernel_explorer_panel.cpp
     ${CMAKE_SOURCE_DIR}/src/tm_app/panels/kernel_explorer_panel.h
     ${CMAKE_SOURCE_DIR}/src/tm_dbg/debugger_window.cpp

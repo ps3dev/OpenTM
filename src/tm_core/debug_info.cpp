@@ -23,7 +23,7 @@ enum attribute_name : std::uint16_t {
     DW_AT_low_pc = 0x11, DW_AT_high_pc = 0x12, DW_AT_const_value = 0x1c, DW_AT_upper_bound = 0x2f,
     DW_AT_abstract_origin = 0x31, DW_AT_artificial = 0x34, DW_AT_count = 0x37, DW_AT_data_member_location = 0x38,
     DW_AT_decl_line = 0x3b, DW_AT_declaration = 0x3c, DW_AT_encoding = 0x3e, DW_AT_external = 0x3f, DW_AT_frame_base = 0x40,
-    DW_AT_specification = 0x47, DW_AT_type = 0x49, DW_AT_virtuality = 0x4c, DW_AT_ranges = 0x55, DW_AT_data_bit_offset = 0x6b,
+    DW_AT_specification = 0x47, DW_AT_type = 0x49, DW_AT_virtuality = 0x4c, DW_AT_ranges = 0x55, DW_AT_signature = 0x69, DW_AT_data_bit_offset = 0x6b,
     DW_AT_str_offsets_base = 0x72, DW_AT_addr_base = 0x73, DW_AT_rnglists_base = 0x74, DW_AT_loclists_base = 0x8c,
     DW_AT_GNU_vector = 0x2107,
 };
@@ -312,7 +312,7 @@ std::string debug_info::name_of(const entry& e) const {
 
 type_id debug_info::type_of(const entry& e) const {
     const auto a = inherited(e, DW_AT_type);
-    return a ? reference(a->first, *a->second).value_or(0) : 0;
+    return a ? reference(a->first, *a->second).value_or(unknown_type) : 0;   // such as one that is only known by its signature
 }
 
 std::uint64_t debug_info::indexed_address(std::uint64_t index, const unit& u) const {
@@ -437,7 +437,9 @@ void debug_info::add_variables(const entry& parent, std::uint64_t address, int d
             v.is_argument = e.tag == DW_TAG_formal_parameter;
             const auto artificial = inherited(e, DW_AT_artificial);
             v.is_this = v.is_argument && artificial && v.name == "this";
-            if (v.name.empty() || (artificial && !v.is_this)) return true;   // such as __func__ or the length of an array
+            // What a lambda captures and the members of a union without a name are artificial as well, but they are in the source.
+            const bool is_internal = v.name.starts_with("__") || v.name.find('.') != std::string::npos;   // __closure, D.1234
+            if (v.name.empty() || (artificial && is_internal)) return true;
             if (const auto line = inherited(e, DW_AT_decl_line)) v.line = static_cast<std::uint32_t>(line->first.number);
             v.entry = e.at;
             (v.is_argument ? arguments : locals).push_back(std::move(v));
@@ -717,49 +719,45 @@ const debug_type& debug_info::type(type_id id) const {
     return types_.emplace(id, read_type(id, 0)).first->second;
 }
 
-std::string debug_info::type_name(type_id id, int depth) const {
-    if (id == 0) return "void";
-    const auto e = depth < 24 ? read_entry(id) : std::nullopt;   // a name that long is of no use
-    if (!e) return "?";
-    const auto of = [&] { return type_name(type_of(*e), depth + 1); };
-    if (e->tag == DW_TAG_array_type && e->find(DW_AT_GNU_vector)) return "vector " + of();   // GCC has a strange name for it
-    if (auto name = name_of(*e); !name.empty()) return name;
+std::string debug_info::type_name(type_id id, int depth) const { return declaration(id, {}, {}, depth); }
 
-    // "*" goes into brackets for a function or an array: int (*)[4]
-    const auto needs_brackets = [&] {
-        auto target = read_entry(type_of(*e));
-        for (int i = 0; target && i < max_depth && name_of(*target).empty(); ++i) {
-            if (target->tag == DW_TAG_subroutine_type || (target->tag == DW_TAG_array_type && !target->find(DW_AT_GNU_vector))) return true;
-            if (is_structure(target->tag)) break;
-            target = read_entry(type_of(*target));
-        }
-        return false;
+// As in C, from the inside out: inner is what stands where the name would be, such as (*)[4], and the type goes around it.
+std::string debug_info::declaration(type_id id, const std::string& inner, qualifiers q, int depth) const {
+    const auto around = [&](std::string name) {
+        if (q.is_atomic)   name.insert(0, "_Atomic ");
+        if (q.is_volatile) name.insert(0, "volatile ");
+        if (q.is_const)    name.insert(0, "const ");
+        return name + (inner.empty() || inner[0] == '[' ? "" : " ") + inner;
     };
-    const auto with_mark = [&](const std::string& mark) {
-        auto name = of();
-        if (needs_brackets()) {
-            if (const auto at = name.find("(*"); at != std::string::npos) return name.insert(at + 1, mark);
-            if (const auto at = name.find_first_of("(["); at != std::string::npos) return name.insert(at, (name[at] == '(' ? "(" : " (") + mark + ")");
-        }
-        const bool close = !name.empty() && (name.back() == '*' || name.back() == '&');
-        return name + (close ? "" : " ") + mark;
+    if (id == 0) return around("void");
+    const auto e = depth < 24 ? read_entry(id) : std::nullopt;   // a name that long is of no use
+    if (!e) return around("?");
+    const auto target = type_of(*e);
+    if (e->tag == DW_TAG_array_type && e->find(DW_AT_GNU_vector)) return around("vector " + type_name(target, depth + 1));   // GCC has a strange name for it
+    if (auto name = name_of(*e); !name.empty()) return around(std::move(name));
+    if (e->find(DW_AT_signature)) return around("?");
+
+    const auto pointer = [&](std::string mark) {
+        if (q.is_const)    mark += " const";
+        if (q.is_volatile) mark += " volatile";
+        if (q.is_atomic)   mark += " _Atomic";
+        const bool apart = mark.size() > 2 && !inner.empty() && (inner[0] == '*' || inner[0] == '&');
+        return declaration(target, mark + (apart ? " " : "") + inner, {}, depth + 1);
     };
-    const auto with_word = [&](const std::string& word) {
-        const auto name = of();
-        return !name.empty() && (name.back() == '*' || name.back() == ')') ? name + " " + word : word + " " + name;
-    };
+    // int (*)[4] is a pointer to an array, int *[4] an array of pointers
+    const auto in_brackets = [&] { return !inner.empty() && (inner[0] == '*' || inner[0] == '&') ? "(" + inner + ")" : inner; };
     switch (e->tag) {
-    case DW_TAG_pointer_type:          return with_mark("*");
-    case DW_TAG_reference_type:        return with_mark("&");
-    case DW_TAG_rvalue_reference_type: return with_mark("&&");
-    case DW_TAG_const_type:            return with_word("const");
-    case DW_TAG_volatile_type:         return with_word("volatile");
-    case DW_TAG_atomic_type:           return with_word("_Atomic");
-    case DW_TAG_restrict_type:         return of();
+    case DW_TAG_pointer_type:          return pointer("*");
+    case DW_TAG_reference_type:        return pointer("&");
+    case DW_TAG_rvalue_reference_type: return pointer("&&");
+    case DW_TAG_const_type:            q.is_const = true;    return declaration(target, inner, q, depth + 1);
+    case DW_TAG_volatile_type:         q.is_volatile = true; return declaration(target, inner, q, depth + 1);
+    case DW_TAG_atomic_type:           q.is_atomic = true;   return declaration(target, inner, q, depth + 1);
+    case DW_TAG_restrict_type:         return declaration(target, inner, q, depth + 1);
     case DW_TAG_array_type: {
         std::string counts;
         for (const auto n : read_type(id, depth + 1).dimensions) counts += n ? "[" + std::to_string(n) + "]" : "[]";
-        return of() + (counts.empty() ? "[]" : counts);
+        return declaration(target, in_brackets() + (counts.empty() ? "[]" : counts), q, depth + 1);   // const is for the elements
     }
     case DW_TAG_subroutine_type: {
         std::string arguments;
@@ -767,13 +765,13 @@ std::string debug_info::type_name(type_id id, int depth) const {
             if (c.tag == DW_TAG_formal_parameter) arguments += (arguments.empty() ? "" : ", ") + type_name(type_of(c), depth + 6);
             return arguments.size() < 500;
         });
-        return of() + " (" + arguments + ")";
+        return declaration(target, in_brackets() + "(" + arguments + ")", {}, depth + 1);
     }
-    case DW_TAG_structure_type:   return "struct {...}";
-    case DW_TAG_class_type:       return "class {...}";
-    case DW_TAG_union_type:       return "union {...}";
-    case DW_TAG_enumeration_type: return "enum {...}";
-    default:                      return "?";
+    case DW_TAG_structure_type:   return around("struct {...}");
+    case DW_TAG_class_type:       return around("class {...}");
+    case DW_TAG_union_type:       return around("union {...}");
+    case DW_TAG_enumeration_type: return around("enum {...}");
+    default:                      return around("?");
     }
 }
 
@@ -797,6 +795,7 @@ debug_type debug_info::read_type(type_id id, int depth) const {
     };
     if (e->tag != DW_TAG_array_type || depth == 0) t.name = type_name(id, depth);   // the name of an array asks for its dimensions
     t.size = number(*e, DW_AT_byte_size).value_or(0);
+    if (e->find(DW_AT_signature) && name_of(*e).empty()) return t;   // only says that the type is somewhere else
 
     switch (e->tag) {
     case DW_TAG_typedef: case DW_TAG_const_type: case DW_TAG_volatile_type: case DW_TAG_restrict_type: case DW_TAG_atomic_type: {

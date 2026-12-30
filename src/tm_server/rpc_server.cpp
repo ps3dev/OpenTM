@@ -352,6 +352,9 @@ void rpc_server::wire_session_events(managed* m) {
     connect(s, &api::debug_halt_finished, this, [this, tag](quint32 st) {
         broadcast_event(tag, QStringLiteral("debug_halted"), {{"status", static_cast<qint64>(st)}});
     });
+    connect(s, &api::process_ended, this, [this, tag](quint32 pid, bool killed, quint64 exit_code) {
+        broadcast_event(tag, QStringLiteral("process_ended"), {{"pid", hex(pid)}, {"killed", killed}, {"exit_code", hex(exit_code)}});
+    });
     connect(s, &api::debug_process_changed, this, [this, tag](quint32 pid) {
         broadcast_event(tag, QStringLiteral("debug_process"), {{"pid", static_cast<qint64>(pid)}});
     });
@@ -377,8 +380,8 @@ void rpc_server::wire_session_events(managed* m) {
         broadcast_event(tag, QStringLiteral("error"), {{"message", msg}});
     });
 
-    connect(s, &api::load_ext_reply, this, [this, m](std::uint32_t st) {
-        broadcast_reply(m, QStringLiteral("load_reply"), {{"status", hex(st)}});
+    connect(s, &api::load_ext_reply, this, [this, m](std::uint32_t st, std::uint32_t pid) {
+        broadcast_reply(m, QStringLiteral("load_reply"), {{"status", hex(st)}, {"pid", hex(pid)}});
     });
     connect(s, &api::file_op_finished, this, [this, m](const QString& op, quint32 st) {
         broadcast_reply(m, QStringLiteral("file_op"), {{"op", op}, {"status", hex(st)}});

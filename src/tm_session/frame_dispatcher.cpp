@@ -168,7 +168,8 @@ void frame_dispatcher::on_frame_received(opentm::tm_core::deci3_frame f) {
 
     if (f.category == 0x0200 && f.payload.size() >= 20 && be_u32_at(f.payload, 0) == 0x80000004u)
     {
-        emit load_ext_reply(be_u32_at(f.payload, 4), be_u32_at(f.payload, 16));
+        // a refused one has no process id
+        emit load_ext_reply(be_u32_at(f.payload, 4), be_u32_at(f.payload, 16), be_u32_at(f.payload, 8) >= 4 && f.payload.size() >= 24 ? be_u32_at(f.payload, 20) : 0);
     }
 
     // DFMP get_entries reply (TH cat=0x0200 cmd=0x8020000F).

@@ -134,7 +134,7 @@ signals:
     void conds_ready(std::uint32_t pid, QList<opentm::tm_core::dbgp::cond_info> items);
     void event_queues_ready(std::uint32_t pid, QList<opentm::tm_core::dbgp::event_queue_info> items);
     void containers_ready(std::uint32_t pid, QList<opentm::tm_core::dbgp::container_info> items);
-    void load_ext_reply(std::uint32_t lv2_status);
+    void load_ext_reply(std::uint32_t lv2_status, std::uint32_t pid = 0);   // pid 0 = not known
     void install_progress(int percent);
     void install_finished(QString installed_path);
     void install_reply(std::uint32_t lv2_status);
@@ -155,6 +155,9 @@ signals:
     void debug_running_changed(bool running);
     void debug_halt_finished(quint32 status);
     void debug_process_changed(quint32 pid);
+    // The console tells this about every program, while process_list_ready only has those that are fake-signed.
+    // For the others the exit code is always 0, and they cannot be ended.
+    void process_ended(quint32 pid, bool killed, quint64 exit_code);
 };
 
 } // namespace opentm::tm_ui

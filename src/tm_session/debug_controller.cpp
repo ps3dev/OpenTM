@@ -642,6 +642,7 @@ void debug_controller::on_stop_event(const opentm::tm_core::dbgp::response& r) {
             pass_.reset();
             lifted_breakpoint_.reset();
         }
+        if (ev->reason != dbgp::event_process_created) emit process_ended(r.process_id, ev->reason == dbgp::event_process_killed, ev->exit_code);
         emit process_list_stale();
         return;
     }

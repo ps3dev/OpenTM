@@ -355,6 +355,7 @@ struct stop_event {
     std::uint64_t fault_address = 0;   // alignment errors only
     std::uint32_t spu_group  = 0;
     std::uint32_t spu_thread = 0;
+    std::uint64_t exit_code  = 0;   // event_process_exit; always 0 for a program that is not fake-signed
 };
 
 constexpr bool is_spu_event(std::uint32_t reason) noexcept {

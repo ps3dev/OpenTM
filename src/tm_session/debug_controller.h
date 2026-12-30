@@ -92,6 +92,7 @@ signals:
     void running_changed(bool running);
     void halt_finished(quint32 status);
     void process_changed(quint32 pid);
+    void process_ended(quint32 pid, bool killed, quint64 exit_code);
     void process_list_stale();   // some process was created or has ended
 
 private:

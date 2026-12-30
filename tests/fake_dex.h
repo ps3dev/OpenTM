@@ -23,7 +23,7 @@ namespace fake {
 namespace core = opentm::tm_core;
 
 inline void put(std::vector<std::byte>& v, std::uint64_t x, int bytes) {
-    for (int i = bytes - 1; i >= 0; --i) v.push_back(static_cast<std::byte>((x >> (8 * i)) & 0xff));
+    for (int i = bytes - 1; i >= 0; --i) v.push_back(static_cast<std::byte>(i < 8 ? (x >> (8 * i)) & 0xff : 0));
 }
 
 inline std::uint32_t get(const std::vector<std::byte>& v, std::size_t at, int bytes) {
@@ -52,6 +52,12 @@ struct fake_dex {
     bool agent_is_up   = false;
     bool answers_load  = false;
     bool program_runs  = false;    // from the load on
+    bool one_at_a_time = false;    // refuses a load while a program runs
+    bool can_be_killed = true;
+    bool lists_programs = true;    // only those that are fake-signed
+    int  kills = 0;
+    int  lists = 0;                // requests for the process list
+    int  load_ms = 0;              // until a load is answered
     std::vector<std::byte> last_load;
     int  commands = 0;             // to the communications processor
     int  agent_ms = 50;            // from the session to the agent
@@ -102,6 +108,7 @@ struct fake_dex {
     void debug_agent(const std::vector<std::byte>& p) {
         const auto cmd = get(p, 0, 4);
         std::vector<std::byte> data;
+        std::uint32_t status = 0;
         if (cmd == 0x300) {
             const auto address = get(p, 20, 4);
             put(data, 0, 4);
@@ -115,9 +122,21 @@ struct fake_dex {
             if (written_at == trap_at) trap_at = 0;
         } else if (cmd == 4 && answers_load) {
             last_load = p;
+            if (one_at_a_time && program_runs) status = 0x80028f90u;
+            else put(data, 0x1000500, 4);
             program_runs = true;
+        } else if ((cmd & 0x7fffffffu) == 0x206 && answers_load) {
+            ++kills;
+            if (!lists_programs) status = 0x80010005u;
+            else if (can_be_killed && program_runs) QTimer::singleShot(0, sock, [this] { program_ends(0, true); });
         } else if ((cmd & 0x7fffffffu) == 0x102 && answers_load) {
-            if (program_runs) put(data, 0x1000500, 4);
+            ++lists;
+            if (program_runs && lists_programs) put(data, 0x1000500, 4);
+        } else if ((cmd & 0x7fffffffu) == 0x132 && answers_load) {
+            put(data, 0, 28);
+            for (char c : std::string("/app_home/running.self")) put(data, static_cast<std::uint8_t>(c), 1);
+            put(data, 0, 1);
+        } else if ((cmd & 0x7fffffffu) == 0x200008 && answers_load) {
         } else if (cmd != 0x20000a) {
             return;
         }
@@ -126,10 +145,12 @@ struct fake_dex {
         put(reply, get(p, 4, 4), 4);
         put(reply, static_cast<std::uint32_t>(data.size()), 4);
         put(reply, get(p, 12, 4), 4);
-        put(reply, 0, 4);
+        put(reply, status, 4);
         reply.insert(reply.end(), data.begin(), data.end());
         put(reply, 0, 1);
-        send(core::deci3_direction::target_to_host, 0x0200, 0x02100000, reply);
+        const auto answer = [this, reply] { send(core::deci3_direction::target_to_host, 0x0200, 0x02100000, reply); };
+        if (cmd == 4 && load_ms > 0) QTimer::singleShot(load_ms, sock, answer);
+        else answer();
     }
 
     void answer_file(std::uint32_t seq, std::uint32_t reply, std::uint32_t result = 0, std::uint32_t id = 0) {
@@ -139,6 +160,20 @@ struct fake_dex {
         put(p, 28, 4);
         put(p, 0, 8);
         for (std::uint32_t word : {reply, 0u, result, 0u, id, 0u, 0u}) put(p, word, 4);
+        send(core::deci3_direction::target_to_host, 0x0200, 0x02100000, p);
+    }
+
+    void program_ends(std::uint64_t exit_code, bool killed = false) {
+        program_runs = false;
+        std::vector<std::byte> p;
+        put(p, 0x80000b00u, 4);
+        put(p, 0, 4);
+        put(p, killed ? 4 : 12, 4);
+        put(p, 0x1000500, 4);
+        put(p, 0, 4);
+        put(p, killed ? 2 : 1, 4);
+        if (!killed) put(p, exit_code, 8);
+        put(p, 0, 1);
         send(core::deci3_direction::target_to_host, 0x0200, 0x02100000, p);
     }
 

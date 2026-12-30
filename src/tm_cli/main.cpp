@@ -55,6 +55,7 @@
 #include <QHostAddress>
 #include <QHostInfo>
 #include <QRegularExpression>
+#include <QStorageInfo>
 #include <QTextStream>
 #include <QTimer>
 
@@ -82,6 +83,15 @@ void emit_line(const QString& tag, const QString& line) {
     if (g_only_errors && !tag.startsWith(QLatin1Char('!'))) return;
     out() << tag << line << Qt::endl;
     out().flush();
+}
+
+// a whole drive, or the files of the user
+bool is_wide_open(const QString& served) {
+    const QDir dir(QDir(served).canonicalPath());
+    if (served.isEmpty() || dir.path().isEmpty()) return false;
+    if (dir.isRoot() || QDir(QStorageInfo(dir).rootPath()) == dir) return true;   // also one that is mounted in a folder
+    const auto home = dir.relativeFilePath(QFileInfo(QDir::homePath()).canonicalFilePath());
+    return home == QLatin1String(".") || !(home.startsWith(QLatin1String("..")) || QDir::isAbsolutePath(home));
 }
 
 bool split_pair(const QString& text, QString* left, QString* right, bool host_is_left) {
@@ -275,6 +285,7 @@ int main(int argc, char** argv) {
             rec.type = open->type;
         }
     }
+    const auto stored_dir = rec.file_server_dir;
     if (p.isSet(o_serve)) rec.file_server_dir = p.value(o_serve);
     if (runs && p.isSet(o_reset) && rec.reset_mode == target_record::reset_release_mode) {
         return wrong(QStringLiteral("the target is set to restart into Release Mode, where nothing can be loaded"));
@@ -312,6 +323,10 @@ int main(int argc, char** argv) {
     if (p.isSet(o_serve))  rec.file_server_dir = host_path(rec.file_server_dir);
     else if (load_is_here) rec.file_server_dir = QFileInfo(load_path).absolutePath();   // whatever else is served, it is not this one
     else if (shared)       rec.file_server_dir.clear();   // leave it as it is there
+
+    if ((p.isSet(o_serve) || load_is_here) && is_wide_open(rec.file_server_dir)) {
+        emit_line(QStringLiteral("!!  "), QStringLiteral("programs on the console can read and write everything in %1").arg(QDir::toNativeSeparators(QDir(rec.file_server_dir).absolutePath())));
+    }
 
     QRegularExpression pass_re(p.value(o_pass));
     QRegularExpression fail_re(p.value(o_fail));
@@ -359,6 +374,7 @@ int main(int argc, char** argv) {
             return exit_unreachable;
         }
         remote->keep_server_settings(true);
+        if (!p.isSet(o_load)) remote->serve_only_meanwhile(rec.file_server_dir, stored_dir);
         emit_line(QStringLiteral(">>> "), QStringLiteral("using the session server at %1, the console stays connected there").arg(address));
     } else {
         emit_line(QStringLiteral(">>> "), QStringLiteral("no session server runs, connecting directly"));
@@ -644,7 +660,11 @@ int main(int argc, char** argv) {
             const bool to_be_ended = step == run_step::ending_it;
             emit_line(QStringLiteral(">>> "), QStringLiteral("the program runs, process 0x%1").arg(pid, 0, 16));
             --owed.load;
-            if (detaches && !to_be_ended) return quit_now();
+            if (detaches && !to_be_ended) {
+                // it may still need its files
+                if (!remote || rec.file_server_dir.isEmpty()) return quit_now();
+                return remote->keep_serving(quit_now);
+            }
             go_to(run_step::running);
             if (ended.contains(ours)) program_ended(QStringLiteral("the program has ended"));
             else if (to_be_ended) finish();
@@ -724,6 +744,7 @@ int main(int argc, char** argv) {
         });
     }
     ts.set_target(rec);
+    if (remote && !runs) remote->serve_now();
 
     if (p.isSet(o_wol)) {
         emit_line(QStringLiteral(">>> "), QStringLiteral("wake on lan -> %1").arg(rec.mac));
@@ -752,6 +773,7 @@ int main(int argc, char** argv) {
         emit_line(QStringLiteral(">>> "), opts.reset_target ? QStringLiteral("reset, then run %1 when the agent is back").arg(load_path) : QStringLiteral("run %1").arg(load_path));
         ++owed.load;
         go_to(run_step::loading);
+        if (remote) remote->serve_now();   // not before, or a program that still runs loses its files
         ts.load_executable(load_is_here && !is_console_path(load_path) ? host_path(load_path) : load_path, opts);
     };
 

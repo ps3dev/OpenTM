@@ -16,6 +16,9 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include <QFileInfo>
+#include <QStorageInfo>
+#include <QTimer>
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
@@ -1047,3 +1050,62 @@ TEST_CASE("opentm_cli needs no --target if there is only one", "[cli]") {
     CHECK(s.console.connections == 1);
 }
 #endif
+
+TEST_CASE("opentm_cli serves its folder only while it runs", "[cli]") {
+    ensure_app();
+    setup s;
+    const auto folder = [&] { return QDir(s.server.findChild<opentm::tm_ui::target_session*>()->target().file_server_dir); };
+    REQUIRE(QDir(s.dir.path()).mkdir("before"));
+    REQUIRE(s.cli({"--load", "/app_home/game.self", "--serve", "before"}).code == 0);   // leaves the program running
+    const QDir before(s.dir.filePath("before"));
+    REQUIRE(folder() == before);
+    s.console.program_runs = false;
+
+    QStringList more{"game.self"};
+    SECTION("the folder of the program") {}
+    SECTION("another one") { more = QStringList{"--serve", ".", "game.self"}; }
+    QTimer watch;
+    QDir   when_loaded;
+    int    changed = 0;
+    QObject::connect(&watch, &QTimer::timeout, [&] {
+        if (s.console.loads == 2 && when_loaded == QDir()) when_loaded = folder();
+        changed += folder() != before;
+    });
+    watch.start(0);
+    const auto ended = s.cli(more);
+    INFO(ended.text.toStdString());
+    CHECK(when_loaded == QDir(s.dir.path()));
+    CHECK(bytes(s.console.last_load).contains("/app_home/game.self"));
+    CHECK_FALSE(ended.text.contains("read and write everything"));
+    CHECK(s.console.loads == 2);
+    CHECK(wait_for([&] { return folder() == before; }, 2000));
+
+    s.console.program_runs = true;   // so it is refused, and that one keeps its folder all the time
+    changed = 0;
+    CHECK(s.cli(QStringList{"--detach"} + more).code == 4);
+    CHECK(s.cli(more).code == 4);
+    watch.stop();
+    CHECK(changed == 0);
+    CHECK(folder() == before);
+
+    s.console.program_runs = false;
+    CHECK(s.cli(QStringList{"--detach"} + more).code == 0);
+    wait_for([] { return false; }, 200);
+    CHECK(folder() == QDir(s.dir.path()));
+}
+
+TEST_CASE("opentm_cli warns when it serves too much", "[cli]") {
+    ensure_app();
+    setup s;
+    const auto warns = [&](const QStringList& args) { return s.cli(args).text.contains("programs on the console can read and write everything in"); };
+    CHECK(warns({"--serve", "/", "--detach", "game.self"}));
+    CHECK(warns({"--serve", QDir::homePath(), "--ps"}));
+    CHECK_FALSE(warns({"--serve", ".", "--ps"}));
+    for (const auto& drive : QStorageInfo::mountedVolumes()) {
+        if (drive.isRoot() || !drive.isReady() || !QFileInfo(drive.rootPath()).isDir()) continue;
+        INFO(drive.rootPath().toStdString());
+        CHECK(warns({"--serve", drive.rootPath(), "--ps"}));
+        break;
+    }
+    CHECK_FALSE(warns({"--ps"}));
+}

@@ -125,6 +125,26 @@ rpc_server::~rpc_server() {
     for (auto* m : sessions_) delete m;
 }
 
+void rpc_server::serve(managed* m, const QString& dir) {
+    m->served_for.clear();
+    if (dir != m->session->target().file_server_dir) m->session->set_file_serving_dir(dir);
+}
+
+void rpc_server::serve_for(managed* m, QIODevice* client, const QString& dir) {
+    if (m->served_for.isEmpty()) m->lasting_dir = m->session->target().file_server_dir;
+    m->served_for.removeIf([client](const auto& s) { return s.first == client; });
+    m->served_for.append({client, dir});
+    if (dir != m->session->target().file_server_dir) m->session->set_file_serving_dir(dir);
+}
+
+void rpc_server::stop_serving_for(QIODevice* client) {
+    for (auto* m : std::as_const(sessions_)) {
+        if (!m->served_for.removeIf([client](const auto& s) { return s.first == client; })) continue;
+        const auto dir = m->served_for.isEmpty() ? m->lasting_dir : m->served_for.last().second;
+        if (dir != m->session->target().file_server_dir) m->session->set_file_serving_dir(dir);
+    }
+}
+
 // session maanagement
 rpc_server::managed* rpc_server::open_target(const QJsonObject& p, QString& err) {
     // the gui client sends the whole record under "record" 
@@ -135,7 +155,9 @@ rpc_server::managed* rpc_server::open_target(const QJsonObject& p, QString& err)
         r.name = p.value("target").toString(p.value("name").toString());
     }
     if (p.contains("host"))      r.host = p.value("host").toString();
-    if (p.contains("serve_dir")) r.file_server_dir = p.value("serve_dir").toString();
+    const bool only_meanwhile = p.contains("serve_dir_after");   // then target.open sets serve_dir
+    if (only_meanwhile)               r.file_server_dir = p.value("serve_dir_after").toString();
+    else if (p.contains("serve_dir")) r.file_server_dir = p.value("serve_dir").toString();
 
     if (p.contains("type")) {
         const auto t = target_type_from_string(p.value("type").toString().toStdString());
@@ -180,9 +202,14 @@ rpc_server::managed* rpc_server::open_target(const QJsonObject& p, QString& err)
                 updated.name = have.name;
                 if (updated.file_server_dir.isEmpty()) updated.file_server_dir = have.file_server_dir;
             }
+            // a program that runs meanwhile keeps its folder
+            if (!m->served_for.isEmpty()) {
+                if (!r.file_server_dir.isEmpty()) m->lasting_dir = r.file_server_dir;
+                updated.file_server_dir = have.file_server_dir;
+            }
             m->session->set_target(updated);
-        } else if (!r.file_server_dir.isEmpty() && r.file_server_dir != have.file_server_dir) {
-            m->session->set_file_serving_dir(r.file_server_dir);
+        } else if (!only_meanwhile && !r.file_server_dir.isEmpty() && r.file_server_dir != have.file_server_dir) {
+            serve(m, r.file_server_dir);   // the same one is no choice, a debugger sends along what it sees
         }
     };
 
@@ -484,10 +511,12 @@ void rpc_server::register_methods() {
         });
 
     // targets
-    add("target.open", false, false, false, "Open a session. Params: host, [target|name], [id], [port], [type], " "[serve_dir], or a full [record]. Idempotent: re-opening an existing " "handle updates it.",
+    add("target.open", false, false, false, "Open a session. Params: host, [target|name], [id], [port], [type], " "[serve_dir], or a full [record]. With [serve_dir_after], serve_dir is only served until this client disconnects. Idempotent: re-opening an existing " "handle updates it.",
         [this](managed*, const QJsonObject& p, QString& err) -> QJsonObject {
             auto* m = open_target(p, err);
             if (!m) return {};
+            const auto dir = p.value("serve_dir").toString();
+            if (p.contains("serve_dir_after") && !dir.isEmpty()) serve_for(m, current_client_, dir);
             return {{"target", m->handle}, {"name", m->name}, {"host", m->session->target().host}, {"port", m->session->target().port}};
         });
 
@@ -534,7 +563,7 @@ void rpc_server::register_methods() {
         [ack](managed* m, const QJsonObject& p, QString& err) -> QJsonObject {
             const auto dir = p.value("dir").toString();
             if (dir.isEmpty()) { err = QStringLiteral("dir required"); return {}; }
-            m->session->set_file_serving_dir(dir);
+            serve(m, dir);
             return ack("serve_dir", dir);
         });
 
@@ -972,6 +1001,7 @@ void rpc_server::attach(QIODevice* dev) {
             m->debugger = nullptr;
             m->debugger_id.clear();
         }
+        stop_serving_for(dev);
         if (dev == owner_) {
             owner_ = nullptr;
             emit log_message(QStringLiteral("owner disconnected - shutting down"));

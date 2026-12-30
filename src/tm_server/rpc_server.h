@@ -10,6 +10,7 @@
 #include <QStringList>
 
 #include <functional>
+#include <utility>
 
 class QIODevice;
 class QLocalServer;
@@ -40,6 +41,9 @@ private:
         QIODevice*  debugger = nullptr;   // the client that debugs here
         QString     debugger_id;
         QList<QIODevice*> show_asked_by;  // who waits for it to show its window
+        // folders that are served only while these clients are connected, the last one now
+        QList<std::pair<QIODevice*, QString>> served_for;
+        QString     lasting_dir;   // served again after them
     };
 
     struct method {
@@ -57,6 +61,9 @@ private:
     managed* open_target(const QJsonObject& params, QString& err);
     managed* resolve_target(const QJsonObject& params, QString& err);
     void close_target(const QString& handle);
+    static void serve(managed* m, const QString& dir);
+    static void serve_for(managed* m, QIODevice* client, const QString& dir);
+    void stop_serving_for(QIODevice* client);
 
     void on_new_tcp_client();
     void on_new_local_client();

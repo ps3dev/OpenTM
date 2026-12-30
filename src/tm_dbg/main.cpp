@@ -93,7 +93,8 @@ int main(int argc, char* argv[]) {
     } else {
         // the question about another debugger comes before the window, and its end is not the end of the program
         app.setQuitOnLastWindowClosed(false);
-        QObject::connect(&w, &opentm::tm_ui::debugger_window::start_decided, &w, [&](bool stays) {
+        QObject::connect(&w, &opentm::tm_ui::debugger_window::start_decided, &w, [&](bool stays, const QString& why) {
+            if (!why.isEmpty()) out << why << Qt::endl;
             if (!stays) {
                 app.quit();
                 return;

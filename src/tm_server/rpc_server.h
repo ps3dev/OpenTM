@@ -39,6 +39,7 @@ private:
         QStringList tty;
         QIODevice*  debugger = nullptr;   // the client that debugs here
         QString     debugger_id;
+        QList<QIODevice*> show_asked_by;  // who waits for it to show its window
     };
 
     struct method {

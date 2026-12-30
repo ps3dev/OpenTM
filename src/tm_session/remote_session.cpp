@@ -455,6 +455,7 @@ void remote_session::on_event(const QString& target, const QString& name, const 
     }
     if (name == QLatin1String("debugger_show")) {
         emit debugger_show_requested(p.value("token").toString());
+        rpc_.call(QStringLiteral("debug.shown"), {{"target", handle_}});   // whoever asked waits for this
         return;
     }
     if (name == QLatin1String("log")) {

@@ -4,6 +4,7 @@
 #include <tm_server/rpc_server.h>
 #include <tm_dbg/debugger_window.h>
 #include <tm_session/app_settings.h>
+#include <tm_session/rpc_client.h>
 #include <tm_session/stored_targets.h>
 
 #include <catch2/catch_test_macros.hpp>
@@ -63,9 +64,10 @@ struct desk {
 struct debugger {
     debugger_window     w;
     std::optional<bool> stays;
+    QString             why;
 
     debugger(const desk& d, const target_record& target, const startup_request& startup = {}) : w(d.backend, target, startup) {
-        QObject::connect(&w, &debugger_window::start_decided, &w, [this](bool on) { stays = on; if (on) w.show(); });
+        QObject::connect(&w, &debugger_window::start_decided, &w, [this](bool on, const QString& text) { stays = on; why = text; if (on) w.show(); });
     }
     bool says(const char* text) const {
         for (auto* l : w.findChildren<QLabel*>()) if (l->text().contains(QLatin1String(text))) return true;
@@ -106,6 +108,20 @@ startup_request waits_for(const char* name) {
     return r;
 }
 
+// another program on the session server, which does not react to what it is asked
+struct silent_client {
+    rpc_client rpc;
+    explicit silent_client(const desk& d) {
+        REQUIRE(rpc.connect_tcp(d.backend.host, d.backend.port));
+        rpc.call(QStringLiteral("target.open"), {{"id", d.ps3.id}, {"name", d.ps3.name}, {"host", d.ps3.host}, {"port", d.ps3.port}, {"type", "PS3_DBG_DEX"}});
+    }
+    bool claims() {
+        bool done = false;
+        rpc.call(QStringLiteral("debug.claim"), {{"target", "a"}, {"id", "silent"}, {"take", true}}, [&](bool ok, const QJsonObject& r, const QString&) { done = ok && r.value("claimed").toBool(); });
+        return wait_for([&] { return done; }, 2000);
+    }
+};
+
 void settle(int ms = 200) { wait_for([] { return false; }, ms); }
 
 } // namespace
@@ -127,6 +143,7 @@ TEST_CASE("a second debugger shows the first one instead", "[one_debugger]") {
     REQUIRE(wait_for([&] { return second.stays.has_value(); }, 5000));
     CHECK(second.stays == false);
     CHECK_FALSE(second.w.isVisible());
+    CHECK(second.why == "PS3Dev is already being debugged, showing that window");
     CHECK(wait_for([&] { return !first.w.isMinimized(); }, 2000));
     CHECK(first.button("Load...")->isEnabled());
     CHECK(d.console.connections == 1);
@@ -298,4 +315,62 @@ TEST_CASE("a debugger attaches again to its own console without a question", "[o
     one.button("Attach")->click();
     CHECK(one.is_attached());
     CHECK(never.asked == 0);
+}
+
+TEST_CASE("the first debugger does not respond", "[one_debugger]") {
+    ensure_app();
+    desk d;
+    silent_client first(d);
+    REQUIRE(first.claims());
+    SECTION("cancel") {
+        answer a("Cancel");
+        debugger second(d, d.ps3);
+        REQUIRE(wait_for([&] { return second.stays.has_value(); }, 6000));
+        CHECK(second.stays == false);
+        CHECK(second.why.isEmpty());
+        CHECK(a.asked == 1);
+        CHECK(a.text.contains("does not respond"));
+    }
+    SECTION("take over") {
+        answer a("Take Over");
+        debugger second(d, d.ps3);
+        REQUIRE(wait_for([&] { return second.stays.has_value(); }, 6000));
+        CHECK(second.stays == true);
+        CHECK(second.is_attached());
+        CHECK(a.asked == 1);
+    }
+}
+
+TEST_CASE("someone else comes while a debugger asks about closing", "[one_debugger]") {
+    ensure_app();
+    desk d;
+    d.backend.start_server = [&d](QString*) { return d.backend.port; };
+    debugger first(d, d.ps3);
+    REQUIRE(first.is_attached());
+
+    enum { nobody, takes_over, joins };
+    const int comes = GENERATE(as<int>{}, nobody, takes_over, joins);
+    std::unique_ptr<silent_client> other;
+    int asked = 0;
+    QTimer timer;
+    QObject::connect(&timer, &QTimer::timeout, [&] {
+        auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        if (!box) return;
+        timer.stop();
+        ++asked;
+        if (comes != nobody) other = std::make_unique<silent_client>(d);
+        if (comes == takes_over) CHECK(other->claims());
+        settle();
+        for (auto* b : box->buttons()) if (b->text().remove(QLatin1Char('&')) == QLatin1String("Disconnect and Exit")) { b->click(); return; }
+        box->reject();
+        FAIL_CHECK("no such button");
+    });
+    timer.start(10);
+    first.w.close();
+    CHECK(wait_for([&] { return !first.w.isVisible(); }, 5000));
+    CHECK(asked == 1);
+    CHECK(first.w.ends_background() == (comes == nobody));
+    settle();
+    const bool connected = d.console.sock && d.console.sock->state() == QAbstractSocket::ConnectedState;
+    CHECK(connected == (comes != nobody));
 }

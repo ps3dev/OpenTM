@@ -46,13 +46,13 @@ public:
     // after closing: neither the tray nor the server is needed any more
     bool ends_background() const { return ends_background_; }
     // At the start it is not known yet whether this window is needed: another one may debug the console.
-    // Then start_decided tells.
+    // Then start_decided tells, with a line for the terminal if there is something to say.
     bool is_deciding() const { return deciding_; }
     // to the front, with the activation token of the desktop if there is one
     void show_in_front(const QString& token);
 
 signals:
-    void start_decided(bool stays);
+    void start_decided(bool stays, const QString& why);
 
 private:
     struct program_to_load {
@@ -79,12 +79,13 @@ private:
     // one debugger per console
     enum class other_debugger { show, take_over, cancel };
     bool is_debugged_elsewhere(const target_record& r) const;   // as last heard
-    other_debugger ask_about_other(const target_record& r);
-    void show_other(const QString& handle, std::function<void(bool shown)> done);
+    other_debugger ask_about_other(const target_record& r, bool responds = true);
+    enum class show_result { shown, no_debugger, no_response };
+    void show_other(const QString& handle, std::function<void(show_result)> done);
     void meet_other_debugger(const QString& handle);
     void on_taken_over();
     void choose_target(const target_record& r);
-    void decide_start(bool stays);
+    void decide_start(bool stays, const QString& why = {});
     bool can_attach() const;   // apart from having a target
     void select_target(const target_record& r);
     void ask_for_address();

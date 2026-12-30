@@ -156,7 +156,8 @@ Call `server.methods` for the live list - each entry reports whether it mutates,
 | `target.close` | |
 | `target.status` | host/port/type/state, tty cursor; `agent_up` is false also if the console did not tell; `debugger` is the `id` of the client that debugs it, or empty |
 | `debug.claim` | `id`, `[take]` -> `claimed`: this client debugs the console from now on, until it disconnects. If another one does, `claimed` is false, unless `take` takes over from it |
-| `debug.show` | `[token]` -> `shown`: asks the client that debugs the console to show its window |
+| `debug.show` | `[token]` -> `asked`: asks the client that debugs the console to show its window, with a `debugger_show` event. `asked` is false if there is none. Once it has, `debugger_shown` comes; if that does not come, the client hangs |
+| `debug.shown` | the answer to `debugger_show`, from the client that debugs the console |
 | `target.connect` | |
 | `target.disconnect` | |
 | `target.serve_dir` | `dir` - the host directory exposed as `/app_home/` |

@@ -134,7 +134,7 @@ TEST_CASE("one client at a time debugs a console", "[rpc_server]") {
     const auto debugger = [&] { return c.call("target.status", {{"target", "a"}}).value("result").toObject().value("debugger").toString(); };
 
     CHECK(debugger().isEmpty());
-    CHECK_FALSE(c.call("debug.show", {{"target", "a"}}).value("result").toObject().value("shown").toBool());
+    CHECK_FALSE(c.call("debug.show", {{"target", "a"}}).value("result").toObject().value("asked").toBool());
     CHECK_FALSE(c.call("debug.claim", {{"target", "a"}}).value("ok").toBool());
     first->send("debug.claim", {{"target", "a"}, {"id", "one"}});
     REQUIRE(first->hears([](const QJsonObject& o) { return o.value("result").toObject().value("claimed").toBool(); }));
@@ -142,9 +142,18 @@ TEST_CASE("one client at a time debugs a console", "[rpc_server]") {
     CHECK(debugger() == "one");
     CHECK_FALSE(claim("a", "two").value("claimed").toBool(true));
     CHECK(claim("b", "two").value("claimed").toBool());   // another console
-    CHECK(c.call("debug.show", {{"target", "a"}, {"token", "t"}}).value("result").toObject().value("shown").toBool());
+    CHECK(c.call("debug.show", {{"target", "a"}, {"token", "t"}}).value("result").toObject().value("asked").toBool());
+    CHECK_FALSE(c.call("debug.shown", {{"target", "a"}}).value("ok").toBool());   // only the debugger can tell
     CHECK(first->hears([](const QJsonObject& o) { return o.value("event").toString() == "debugger_show" && o.value("params").toObject().value("token").toString() == "t"; }));
 
+    SECTION("it tells whoever asked that its window is shown") {
+        other_client asks(c.socket.peerPort());
+        asks.send("debug.show", {{"target", "a"}});
+        REQUIRE(asks.hears([](const QJsonObject& o) { return o.value("result").toObject().value("asked").toBool(); }));
+        CHECK_FALSE(asks.hears_event("debugger_shown"));
+        first->send("debug.shown", {{"target", "a"}});
+        CHECK(asks.hears_event("debugger_shown"));
+    }
     SECTION("it ends with the connection") {
         first.reset();
         QElapsedTimer t;

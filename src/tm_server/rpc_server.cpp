@@ -695,10 +695,21 @@ void rpc_server::register_methods() {
             });
 
         add("debug.show", false, true, false,
-            "Ask the client that debugs the console to show its window. [token] is the activation token of the desktop, if there is one.",
+            "Ask the client that debugs the console to show its window. A 'debugger_shown' event tells when it has. [token] is the activation token of the desktop, if there is one.",
             [this](managed* m, const QJsonObject& p, QString&) {
-                if (m->debugger) send_event(m->debugger, m, QStringLiteral("debugger_show"), {{"token", p.value("token").toString()}});
-                return QJsonObject{{"shown", m->debugger != nullptr}};
+                if (m->debugger) {
+                    if (!m->show_asked_by.contains(current_client_)) m->show_asked_by << current_client_;
+                    send_event(m->debugger, m, QStringLiteral("debugger_show"), {{"token", p.value("token").toString()}});
+                }
+                return QJsonObject{{"asked", m->debugger != nullptr}};
+            });
+
+        add("debug.shown", false, true, false,
+            "Say that this client, which debugs the console, has shown its window.",
+            [this](managed* m, const QJsonObject&, QString& err) -> QJsonObject {
+                if (m->debugger != current_client_) { err = QStringLiteral("another client debugs this console"); return {}; }
+                for (auto* c : std::exchange(m->show_asked_by, {})) send_event(c, m, QStringLiteral("debugger_shown"));
+                return {{"ok", true}};
             });
 
         add("debug.attach", true, true, true,
@@ -956,6 +967,7 @@ void rpc_server::attach(QIODevice* dev) {
         buffers_.remove(dev);
         client_ids_.remove(dev);
         for (auto* m : std::as_const(sessions_)) {
+            m->show_asked_by.removeAll(dev);
             if (m->debugger != dev) continue;
             m->debugger = nullptr;
             m->debugger_id.clear();

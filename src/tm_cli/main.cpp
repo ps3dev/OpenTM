@@ -55,6 +55,7 @@
 #include <QHostAddress>
 #include <QHostInfo>
 #include <QRegularExpression>
+#include <QStorageInfo>
 #include <QTextStream>
 #include <QTimer>
 
@@ -84,11 +85,11 @@ void emit_line(const QString& tag, const QString& line) {
     out().flush();
 }
 
-// the whole computer, a whole drive, or the files of the user
+// a whole drive, or the files of the user
 bool is_wide_open(const QString& served) {
     const QDir dir(QDir(served).canonicalPath());
     if (served.isEmpty() || dir.path().isEmpty()) return false;
-    if (dir.isRoot()) return true;
+    if (dir.isRoot() || QDir(QStorageInfo(dir).rootPath()) == dir) return true;   // also one that is mounted in a folder
     const auto home = dir.relativeFilePath(QFileInfo(QDir::homePath()).canonicalFilePath());
     return home == QLatin1String(".") || !(home.startsWith(QLatin1String("..")) || QDir::isAbsolutePath(home));
 }
@@ -373,7 +374,7 @@ int main(int argc, char** argv) {
             return exit_unreachable;
         }
         remote->keep_server_settings(true);
-        if (!p.isSet(o_load)) remote->serve_only_meanwhile(stored_dir);
+        if (!p.isSet(o_load)) remote->serve_only_meanwhile(rec.file_server_dir, stored_dir);
         emit_line(QStringLiteral(">>> "), QStringLiteral("using the session server at %1, the console stays connected there").arg(address));
     } else {
         emit_line(QStringLiteral(">>> "), QStringLiteral("no session server runs, connecting directly"));
@@ -743,6 +744,7 @@ int main(int argc, char** argv) {
         });
     }
     ts.set_target(rec);
+    if (remote && !runs) remote->serve_now();
 
     if (p.isSet(o_wol)) {
         emit_line(QStringLiteral(">>> "), QStringLiteral("wake on lan -> %1").arg(rec.mac));
@@ -771,6 +773,7 @@ int main(int argc, char** argv) {
         emit_line(QStringLiteral(">>> "), opts.reset_target ? QStringLiteral("reset, then run %1 when the agent is back").arg(load_path) : QStringLiteral("run %1").arg(load_path));
         ++owed.load;
         go_to(run_step::loading);
+        if (remote) remote->serve_now();   // not before, or a program that still runs loses its files
         ts.load_executable(load_is_here && !is_console_path(load_path) ? host_path(load_path) : load_path, opts);
     };
 

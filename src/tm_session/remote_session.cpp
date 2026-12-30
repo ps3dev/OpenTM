@@ -228,6 +228,24 @@ void remote_session::check_server_build() {
     });
 }
 
+QJsonObject remote_session::open_params() const {
+    const auto type = target_type_string(record_.type);
+    QJsonObject params{{"id", record_.id}, {"name", record_.name}, {"host", record_.host}, {"port", record_.port},
+                       {"type", QString::fromLatin1(type.data(), static_cast<qsizetype>(type.size()))}};
+    if (serve_meanwhile_)                        params["serve_dir_after"] = serve_meanwhile_->after;
+    else if (!record_.file_server_dir.isEmpty()) params["serve_dir"] = record_.file_server_dir;
+    return params;
+}
+
+void remote_session::serve_now() {
+    if (!serve_meanwhile_ || serve_meanwhile_->dir.isEmpty()) return;
+    auto params = open_params();
+    params["serve_dir"] = serve_meanwhile_->dir;
+    rpc_.call(QStringLiteral("target.open"), params, [this](bool ok, const QJsonObject&, const QString& err) {
+        if (!ok) emit error(QStringLiteral("target.open: %1").arg(err));
+    });
+}
+
 void remote_session::set_target(const target_record& r) {
     record_ = r;
     handle_ = r.id.isEmpty() ? (r.name.isEmpty() ? QStringLiteral("%1:%2").arg(r.host).arg(r.port) : r.name) : r.id;
@@ -238,12 +256,7 @@ void remote_session::set_target(const target_record& r) {
     // the whole record goes over: the server drives resets, WoL and file
     // serving from its own copy, so a partial one silently loses those settings
     QJsonObject params{{"record", target_record_to_json(r)}};
-    if (keep_server_settings_) {
-        const auto type = target_type_string(r.type);
-        params = {{"id", r.id}, {"name", r.name}, {"host", r.host}, {"port", r.port}, {"type", QString::fromLatin1(type.data(), static_cast<qsizetype>(type.size()))}};
-        if (!r.file_server_dir.isEmpty()) params["serve_dir"] = r.file_server_dir;
-        if (serve_after_ && !r.file_server_dir.isEmpty()) params["serve_dir_after"] = *serve_after_;
-    }
+    if (keep_server_settings_) params = open_params();
     const auto open = ++open_id_;
     rpc_.call(QStringLiteral("target.open"), params,
               [this, open](bool ok, const QJsonObject& reply, const QString& err) {
@@ -288,7 +301,7 @@ void remote_session::set_file_serving_dir(const QString& dir) {
 }
 
 void remote_session::keep_serving(std::function<void()> done) {
-    rpc_.call(QStringLiteral("target.serve_dir"), {{"target", handle_}, {"dir", record_.file_server_dir}},
+    rpc_.call(QStringLiteral("target.serve_dir"), {{"target", handle_}, {"dir", serve_meanwhile_ ? serve_meanwhile_->dir : record_.file_server_dir}},
               [done = std::move(done)](bool, const QJsonObject&, const QString&) { done(); });
 }
 

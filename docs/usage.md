@@ -87,7 +87,7 @@ Nothing is copied to the console. The folder the program is in is served as `/ap
 
 A program on the console can read and write the served folder and what is below it, nothing else on this computer. It reaches a file there as `/app_home/data/a.txt`, or by its whole path on this computer as `/host_root/home/me/game/data/a.txt`. With `--serve /` that is every file you have access to, for every program that runs on the console meanwhile, so use it only if you need it; `opentm_cli` says so when it serves a whole drive or your home folder.
 
-With the session server of the tray, the folder is served as long as `opentm_cli` runs, and then the one from before again. With `--detach` it stays, because the program may still need its files.
+With the session server of the tray, the folder is served from the start of the program until `opentm_cli` ends, and then the one from before again. With `--detach` it stays, because the program may still need its files.
 
 A post-build step that runs the thing you just compiled and reports whether it passed:
 
@@ -109,7 +109,7 @@ Exit code 0 means that it was loaded. A program that reads files from `/app_home
 
 `--stdio` watches a program that runs already. It writes what the program prints to stdout and stderr until Ctrl+C, which leaves it running, and goes on after a restart of the console: a lost connection is tried again for some minutes (a console that is switched off is noticed after about 10 seconds), and if that fails it ends with exit code 2. Messages go to stderr, with `--quiet` only errors.
 
-`--load` is the old way to start a program and will go away.
+`--load` is the old way to start a program and will go away. With the session server, the folder it serves stays afterwards, also if the program did not start.
 
 `--reset` together with a program reboots first and holds the load until the debug agent is back, rather than firing it at a console on its way down.
 

@@ -49,6 +49,9 @@ struct fake_console {
     std::uint64_t end = 0x20000;                      // running past it means running on
     std::vector<std::size_t> continued;               // how many threads each time
     std::vector<std::byte> rx;
+    int requests = 0;
+
+    static constexpr std::uint16_t echo = 0x7777;     // a category that only this test knows
 
     void send(std::uint32_t command, std::uint32_t id, const std::vector<std::byte>& payload, std::uint32_t result = 0) {
         core::deci3_frame f;
@@ -120,9 +123,16 @@ struct fake_console {
         const auto* d  = reinterpret_cast<const std::byte*>(got.constData());
         rx.insert(rx.end(), d, d + got.size());
         for (auto r = core::decode_frame(rx); r.frame; r = core::decode_frame(rx)) {
-            const auto payload = r.frame->payload;
+            const auto frame = *r.frame;
             rx.erase(rx.begin(), rx.begin() + static_cast<std::ptrdiff_t>(r.consumed));
-            on_request(payload);
+            if (frame.category == echo) {
+                std::vector<std::byte> out;
+                core::encode_frame(frame, out);
+                sock->write(reinterpret_cast<const char*>(out.data()), static_cast<qint64>(out.size()));
+                continue;
+            }
+            ++requests;
+            on_request(frame.payload);
         }
     }
 };
@@ -137,12 +147,14 @@ struct bench {
     session_controller   session{nullptr};
     debug_controller     dbg{&conn, &session};
     std::vector<std::pair<quint64, quint64>> stops;
+    int answers = 0, echoes = 0;
 
     static constexpr quint64 main = 0x1000099, other = 0x100009a;
 
     bench() {
         REQUIRE(ps3.server.listen(QHostAddress::LocalHost));
         QObject::connect(&conn, &core::tcp_connection::frame_received, &dbg, &debug_controller::on_frame_received);
+        QObject::connect(&conn, &core::tcp_connection::frame_received, [this](const core::deci3_frame& f) { ++(f.category == fake_console::echo ? echoes : answers); });
         QObject::connect(&dbg, &debug_controller::thread_stopped, [this](quint64 t, quint64 a, quint32) { stops.emplace_back(t, a); });
         conn.set_single_socket(true);
         conn.connect_to_target(QHostAddress::LocalHost, ps3.server.serverPort());
@@ -159,7 +171,20 @@ struct bench {
         while (!f() && t.elapsed() < ms) QCoreApplication::processEvents(QEventLoop::AllEvents | QEventLoop::WaitForMoreEvents, 5);
         return f();
     }
-    void settle() { until([] { return false; }, 60); }
+    // Until everything is answered, however slow the computer is: an echo comes back after
+    // what was sent before it. If there was anything else, that may have led to more.
+    void settle() {
+        until([] { return false; }, 60);   // for the timers of the debugger
+        for (int round = 0; round < 100; ++round) {
+            const int seen = answers + ps3.requests, before = echoes;
+            core::deci3_frame f;
+            f.category = fake_console::echo;
+            REQUIRE(conn.send_frame(f));
+            REQUIRE(until([&] { return echoes > before; }));
+            if (answers + ps3.requests == seen) return;
+        }
+        FAIL("the debugger and the console never stop talking");
+    }
 
     // stands at a breakpoint that is set, like after a stop there
     void at_breakpoint(quint64 address, quint64 thread = main) {

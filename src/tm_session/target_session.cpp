@@ -8,6 +8,8 @@
 #include <QRegularExpression>
 #include <QStandardPaths>
 
+#include <utility>
+
 namespace opentm::tm_ui {
 
 namespace {
@@ -132,6 +134,7 @@ void target_session::wire() {
         QTimer::singleShot(0, this, &target_session::end_control_only_session);
     });
     connect(&session_, &session_controller::session_invalidated, this, &session_api::session_invalidated);
+    connect(&session_, &session_controller::session_invalidated, &explorer_, &file_explorer_controller::on_session_invalidated);
     connect(&session_, &session_controller::session_invalidated, &debug_, &debug_controller::connection_lost);
     connect(&session_, &session_controller::debug_agent_ready,   this, &session_api::debug_agent_ready);
     connect(&session_, &session_controller::sdk_version_received, this, &session_api::sdk_version_received);
@@ -140,6 +143,7 @@ void target_session::wire() {
     connect(&conn_,    &tc::state_changed,                       this, &target_session::on_link_state);
     connect(&actions_,  &target_actions::status_message,  this, &session_api::status_message);
     connect(&actions_,  &target_actions::restart_requested, &restart_timer_, qOverload<>(&QTimer::start));
+    connect(&actions_,  &target_actions::restart_requested, this, [this] { session_.set_agent_up(false); });
     connect(&actions_,  &target_actions::clear_console,   this, &session_api::clear_console);
     connect(&explorer_, &file_explorer_controller::status_message, this, &session_api::status_message);
     connect(&files_,    &host_file_server::status_message, this, &session_api::status_message);
@@ -150,6 +154,7 @@ void target_session::wire() {
         emit log_message(QStringLiteral("    >> DCMP STATUS/%1").arg(QString::fromLatin1(dcmp::status_name(code))));
 
         if (dcmp::status_means_going_down(code)) {
+            session_.set_agent_up(false);
             if (!restart_timer_.isActive()) {   // it comes back from a restart
                 user_disconnected_ = true;
                 cancel_reconnect();
@@ -171,13 +176,21 @@ void target_session::wire() {
             [this](std::uint32_t seq, std::uint32_t result) {
         if (result == 0) {
             emit log_message(QStringLiteral("       >> transfer accepted (seq=0x%1)").arg(seq, 8, 16, QChar('0')));
+            for (const auto client : session_.requests().transfer_accepted(seq)) {
+                emit log_message(QStringLiteral("       !! the console dropped the transfer before it"));
+                if (client == request_log::nobody) continue;
+                const answer_to who(session_.requests(), {client});
+                emit transfer_failed(transfer_dropped);
+            }
             return;
         }
         emit log_message(QStringLiteral("       !! transfer refused, result=0x%1 (seq=0x%2)").arg(result, 0, 16).arg(seq, 8, 16, QChar('0')));
+        const answer_to who(session_.requests(), {session_.requests().transfer_refused(seq)});
         emit transfer_failed(result);
     });
-    connect(&disp_, &frame_dispatcher::transfer_finished, this, [this] {
+    connect(&disp_, &frame_dispatcher::transfer_finished, this, [this](std::uint32_t id) {
         emit log_message(QStringLiteral("       >> transfer complete"));
+        const answer_to who(session_.requests(), {session_.requests().transfer_ended(id)});
         emit session_api::transfer_finished();
     });
 
@@ -188,10 +201,16 @@ void target_session::wire() {
             emit log_message(QStringLiteral("       %1 %2  detail=0x%3").arg(QString::fromStdString(e.name), -14).arg(QString::fromLatin1(opentm::tm_core::tsmp_lpar_state_name(e.status)), -8).arg(e.detail, 8, 16, QChar('0')));
         }
     });
-    connect(&disp_, &frame_dispatcher::load_ext_reply,    this, &session_api::load_ext_reply);
+    connect(&disp_, &frame_dispatcher::load_ext_reply, this, [this](std::uint32_t seq, std::uint32_t status) {
+        const answer_to who(session_.requests(), {session_.requests().take(seq)});
+        emit session_api::load_ext_reply(status);
+    });
     connect(&disp_, &frame_dispatcher::install_progress,  this, &session_api::install_progress);
     connect(&disp_, &frame_dispatcher::install_finished,  this, &session_api::install_finished);
-    connect(&disp_, &frame_dispatcher::install_reply,     this, &session_api::install_reply);
+    connect(&disp_, &frame_dispatcher::install_reply, this, [this](std::uint32_t seq, std::uint32_t status) {
+        const answer_to who(session_.requests(), {session_.requests().take(seq)});
+        emit session_api::install_reply(status);
+    });
 
     connect(&explorer_, &file_explorer_controller::directory_listed, this, &session_api::directory_listed);
 
@@ -207,6 +226,7 @@ void target_session::wire() {
         QList<session_api::process_summary> out;
         out.reserve(ps.size());
         for (const auto& p : ps) out.push_back({p.pid, p.info, p.memory});
+        session_.set_agent_up(true);   // it answers
         emit process_list_ready(out);
     });
 }
@@ -256,10 +276,16 @@ void target_session::on_link_state(opentm::tm_core::tcp_connection::state s) {
     }
     if (s == state::disconnected || s == state::error_state) {
         attempt_timer_.stop();
+        disp_.forget_partial_text();
+        explorer_.on_session_invalidated();
         debug_.connection_lost();   // the next connection has to attach again, also to the same process id
         // only chase links that were up and went away on their own, until they are back
-        if ((was_established_ || reconnect_attempts_ > 0) && !user_disconnected_) schedule_reconnect();
-        was_established_ = false;
+        const bool was_up = std::exchange(was_established_, false);
+        if (user_disconnected_) {
+            if (was_up) emit connection_ended();
+        } else if (was_up || reconnect_attempts_ > 0) {
+            schedule_reconnect();
+        }
     }
 }
 
@@ -286,11 +312,17 @@ void target_session::end_control_only_session() {
 }
 
 void target_session::schedule_reconnect() {
-    if (!auto_reconnect_ || reconnect_timer_.isActive()) return;
+    if (reconnect_timer_.isActive()) return;
+    if (!auto_reconnect_) {
+        reconnect_attempts_ = 0;
+        emit connection_ended();
+        return;
+    }
     if (++reconnect_attempts_ > kMaxReconnectAttempts) {
         emit log_message(QStringLiteral("    !! giving up reconnecting to %1:%2 after %3 attempts").arg(record_.host).arg(record_.port).arg(kMaxReconnectAttempts));
         emit status_message(tr("Disconnected - reconnect gave up"));
         reconnect_attempts_ = 0;
+        emit connection_ended();
         return;
     }
     const int base = record_.timeouts.reconnect_ms > 0 ? record_.timeouts.reconnect_ms : 2000;
@@ -331,9 +363,11 @@ void target_session::connect_to_target() {
 
 void target_session::disconnect_from_target() {
     user_disconnected_ = true;
+    const bool was_reconnecting = reconnect_attempts_ > 0 && !was_established_;
     cancel_reconnect();
     session_.send_warmup_deregister();
     conn_.disconnect_and_wait(1500);
+    if (was_reconnecting) emit connection_ended();
 }
 
 bool target_session::is_connected() const {

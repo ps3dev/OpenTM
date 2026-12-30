@@ -13,6 +13,7 @@
 #include <QJsonDocument>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QPointer>
 #include <QTcpServer>
 #include <QTcpSocket>
 
@@ -87,6 +88,7 @@ QJsonObject rpc_server::status_json(const managed* m) {
         {"serve_dir", r.file_server_dir},
         {"connected", m->session->is_connected()},
         {"session_ready", m->session->is_session_ready()},
+        {"agent_up", m->session->agent_is_up()},
         {"state", static_cast<int>(m->session->connection_state())},
         {"tty_cursor", m->tty.size()}};
 }
@@ -238,6 +240,7 @@ void rpc_server::close_target(const QString& handle) {
     const auto name = m->name;
     sessions_.erase(it);
     m->session->disconnect_from_target();
+    m->session->disconnect(this);   // m is gone before the session is
     m->session->deleteLater();
     delete m;
     emit log_message(QStringLiteral("closed target '%1'").arg(name));
@@ -290,8 +293,8 @@ void rpc_server::wire_session_events(managed* m) {
     connect(s, &api::wire_line, this, [this, tag](const QString& l) {
         broadcast_event(tag, QStringLiteral("wire"), {{"line", l}});
     });
-    connect(s, &api::tty_stream_text, this, [this, tag](std::uint8_t stream, const QString& t) {
-        broadcast_event(tag, QStringLiteral("tty_stream"), {{"stream", stream}, {"text", t}});
+    connect(s, &api::tty_stream_text, this, [this, tag](std::uint8_t stream, const QString& t, const QByteArray& data) {
+        broadcast_event(tag, QStringLiteral("tty_stream"), {{"stream", stream}, {"text", t}, {"data", QString::fromLatin1(data.toBase64())}});
     });
     connect(s, &api::clear_console, this, [this, tag] {
         broadcast_event(tag, QStringLiteral("clear_console"), {});
@@ -352,14 +355,14 @@ void rpc_server::wire_session_events(managed* m) {
     connect(s, &api::debug_process_changed, this, [this, tag](quint32 pid) {
         broadcast_event(tag, QStringLiteral("debug_process"), {{"pid", static_cast<qint64>(pid)}});
     });
-    connect(s, &api::transfer_finished, this, [this, tag] {
-        broadcast_event(tag, QStringLiteral("transfer_finished"), {});
+    connect(s, &api::transfer_finished, this, [this, m] {
+        broadcast_reply(m, QStringLiteral("transfer_finished"), {});
     });
-    connect(s, &api::transfer_failed, this, [this, tag](std::uint32_t r) {
-        broadcast_event(tag, QStringLiteral("transfer_failed"), {{"result", hex(r)}});
+    connect(s, &api::transfer_failed, this, [this, m](std::uint32_t r) {
+        broadcast_reply(m, QStringLiteral("transfer_failed"), {{"result", hex(r)}});
     });
-    connect(s, &api::install_reply, this, [this, tag](std::uint32_t st) {
-        broadcast_event(tag, QStringLiteral("install_reply"), {{"status", hex(st)}});
+    connect(s, &api::install_reply, this, [this, m](std::uint32_t st) {
+        broadcast_reply(m, QStringLiteral("install_reply"), {{"status", hex(st)}});
     });
     connect(s, &ts::session_ready, this, [this, tag](std::uint16_t tok, std::uint16_t sub) {
         broadcast_event(tag, QStringLiteral("session_ready"), {{"token", tok}, {"sub_token", sub}});
@@ -367,15 +370,18 @@ void rpc_server::wire_session_events(managed* m) {
     connect(s, &ts::session_invalidated, this, [this, tag] {
         broadcast_event(tag, QStringLiteral("session_lost"), {});
     });
+    connect(s, &api::connection_ended, this, [this, tag] {
+        broadcast_event(tag, QStringLiteral("connection_ended"), {});
+    });
     connect(s, &ts::error, this, [this, tag](const QString& msg) {
         broadcast_event(tag, QStringLiteral("error"), {{"message", msg}});
     });
 
-    connect(s, &api::load_ext_reply, this, [this, tag](std::uint32_t st) {
-        broadcast_event(tag, QStringLiteral("load_reply"), {{"status", hex(st)}});
+    connect(s, &api::load_ext_reply, this, [this, m](std::uint32_t st) {
+        broadcast_reply(m, QStringLiteral("load_reply"), {{"status", hex(st)}});
     });
-    connect(s, &api::file_op_finished, this, [this, tag](const QString& op, quint32 st) {
-        broadcast_event(tag, QStringLiteral("file_op"), {{"op", op}, {"status", hex(st)}});
+    connect(s, &api::file_op_finished, this, [this, m](const QString& op, quint32 st) {
+        broadcast_reply(m, QStringLiteral("file_op"), {{"op", op}, {"status", hex(st)}});
     });
     connect(s, &api::protocol_rejected, this, [this, tag](quint32 proto, const QString& name, quint8 st) {
         broadcast_event(tag, QStringLiteral("protocol_rejected"), {{"proto", hex(proto)}, {"name", name}, {"status", st}});
@@ -388,14 +394,14 @@ void rpc_server::wire_session_events(managed* m) {
     });
 
     connect(s, &api::directory_listed, this,
-            [this, tag](const QString& path, std::vector<dfmp_file_entry> entries) {
+            [this, m](const QString& path, std::vector<dfmp_file_entry> entries) {
         QJsonArray arr;
         for (const auto& e : entries) arr.append(to_json(e));
-        broadcast_event(tag, QStringLiteral("directory"), {{"path", path}, {"entries", arr}});
+        broadcast_reply(m, QStringLiteral("directory"), {{"path", path}, {"entries", arr}});
     });
 
     connect(s, &api::process_list_ready, this,
-            [this, tag](QList<api::process_summary> ps) {
+            [this, m](QList<api::process_summary> ps) {
         QJsonArray arr;
         for (const auto& p : ps) {
             QJsonObject o;
@@ -407,7 +413,7 @@ void rpc_server::wire_session_events(managed* m) {
             o["remain_memory"] = static_cast<qint64>(p.memory.remain_memory);
             arr.append(o);
         }
-        broadcast_event(tag, QStringLiteral("processes"), {{"processes", arr}});
+        broadcast_reply(m, QStringLiteral("processes"), {{"processes", arr}});
     });
 
     auto forward = [this, tag](const char* kind) {
@@ -510,6 +516,7 @@ void rpc_server::register_methods() {
                 {"name", m->name},
                 {"already_connected", already},
                 {"session_ready", m->session->is_session_ready()},
+                {"agent_up", m->session->agent_is_up()},
                 {"state", static_cast<int>(m->session->connection_state())}};
         });
 
@@ -618,9 +625,10 @@ void rpc_server::register_methods() {
         });
 
     add("process.list", false, true, true,
-        "Enumerate processes. Answers with a 'processes' event.",
-        [ack](managed* m, const QJsonObject&, QString&) {
-            m->session->refresh_process_list();
+        "Enumerate processes. Answers with a 'processes' event. With `quiet` it is not in the log.",
+        [ack](managed* m, const QJsonObject& p, QString&) {
+            if (p.value("quiet").toBool()) m->session->check_processes();
+            else                           m->session->refresh_process_list();
             return ack("requested", true);
         });
 
@@ -914,10 +922,12 @@ void rpc_server::on_new_local_client() {
 void rpc_server::attach(QIODevice* dev) {
     clients_.append(dev);
     buffers_[dev] = {};
+    client_ids_[dev] = ++last_client_id_;
     connect(dev, &QIODevice::readyRead, this, [this, dev] { on_ready_read(dev); });
     connect(dev, &QObject::destroyed, this, [this, dev] {
         clients_.removeAll(dev);
         buffers_.remove(dev);
+        client_ids_.remove(dev);
         if (dev == owner_) {
             owner_ = nullptr;
             emit log_message(QStringLiteral("owner disconnected - shutting down"));
@@ -973,7 +983,13 @@ void rpc_server::handle_line(QIODevice* dev, const QByteArray& line) {
                 m = nullptr;
             }
         }
-        if (err.isEmpty()) result = it->fn(m, params, err);
+        if (err.isEmpty()) {
+            // the call can close the target
+            const QPointer<opentm::tm_ui::target_session> session = m ? m->session : nullptr;
+            if (session) session->set_asking(client_ids_.value(dev));
+            result = it->fn(m, params, err);
+            if (session) session->set_asking(0);
+        }
     }
     current_client_ = nullptr;
 
@@ -993,6 +1009,15 @@ void rpc_server::send(QIODevice* dev, const QJsonObject& obj) {
     if (!dev || !dev->isWritable()) return;
     dev->write(QJsonDocument(obj).toJson(QJsonDocument::Compact));
     dev->write("\n");
+}
+
+void rpc_server::broadcast_reply(const managed* m, const QString& name, QJsonObject params)
+{
+    const auto asked = m->session->answered();
+    for (auto* c : clients_) {
+        params["yours"] = asked.contains(client_ids_.value(c));
+        send(c, {{"event", name}, {"target", m->handle}, {"params", params}});
+    }
 }
 
 void rpc_server::broadcast_event(const QString& target, const QString& name, const QJsonObject& params)

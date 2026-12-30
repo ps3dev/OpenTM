@@ -3,11 +3,14 @@
 #include <tm_core/deci3_codec.h>
 #include <tm_core/dcmp_codec.h>
 #include <tm_core/tsmp_codec.h>
+#include <tm_core/tty_stream.h>
 
 #include <QByteArray>
 #include <QObject>
 #include <QString>
+#include <QStringDecoder>
 
+#include <array>
 #include <cstdint>
 
 namespace opentm::tm_ui {
@@ -17,6 +20,7 @@ class frame_dispatcher : public QObject {
 public:
     explicit frame_dispatcher(QObject* parent = nullptr);
     ~frame_dispatcher() override;
+    void forget_partial_text();   // of a connection that has ended
 
 public slots:
     void on_frame_received(opentm::tm_core::deci3_frame f);
@@ -33,7 +37,7 @@ signals:
     void dex_tsmp_reply(std::uint16_t inner_cmd);
     void dcmp_status(std::uint8_t code);
     void transfer_acked(std::uint32_t seq, std::uint32_t result);
-    void transfer_finished();
+    void transfer_finished(std::uint32_t id);
     void lpar_status_received(std::vector<opentm::tm_core::tsmp_lpar_entry> entries);
     void server_rejection(std::uint8_t kind);
     void netmp_register_nack(std::uint8_t status, std::uint32_t proto);
@@ -42,12 +46,15 @@ signals:
     void power_reply(quint16 cmd, quint32 result);
     void install_progress(int percent);
     void install_finished(QString installed_path);
-    void install_reply(std::uint32_t lv2_status);
-    void load_ext_reply(std::uint32_t lv2_status);
+    void install_reply(std::uint32_t seq, std::uint32_t lv2_status);
+    void load_ext_reply(std::uint32_t seq, std::uint32_t lv2_status);
     void dfmp_get_entries_reply(std::uint32_t seq, QByteArray body);
     void dfmp_op_reply(std::uint32_t seq, std::uint32_t marker, std::uint32_t status);
     void tty_text(QString text);
-    void tty_stream_text(std::uint8_t stream, QString text);
+    void tty_stream_text(std::uint8_t stream, QString text, QByteArray data);
+
+private:
+    std::array<QStringDecoder, opentm::tm_core::tty_stream_count> decoders_;
 };
 
 } // namespace opentm::tm_ui

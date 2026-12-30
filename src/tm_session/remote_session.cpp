@@ -139,7 +139,7 @@ void remote_session::wire_events() {
     connect(&rpc_, &rpc_client::protocol_error, this, &session_api::error);
     connect(&rpc_, &rpc_client::disconnected, this, [this] {
         const auto why = server_gone_reason_.isEmpty() ? tr("session server connection lost") : server_gone_reason_;
-        connected_ = session_ready_ = false;
+        connected_ = session_ready_ = agent_up_ = false;
         // without this the indicator keeps whatever state it last saw and the target reads as stuck mid connect
         using state = opentm::tm_core::tcp_connection::state;
         if (state_ != state::disconnected) {
@@ -189,10 +189,12 @@ void remote_session::adopt_state(const QJsonObject& r) {
         state_ = st;
         emit connection_state_changed(state_);
     }
-    if (session_ready_ && !was_ready) {
-        emit session_ready(0, 0);   
-        emit debug_agent_ready(); 
-    }
+    const bool joined = session_ready_ && !was_ready;
+    const bool up     = r.contains("agent_up") ? r.value("agent_up").toBool() : agent_up_ || joined;   // a server from before this does not tell
+    const bool news   = up && !std::exchange(agent_up_, up);
+    if (joined) emit session_ready(0, 0);
+    if (news) emit debug_agent_ready();
+    else if (joined) emit session_joined();
 }
 
 void remote_session::send(const QString& method, QJsonObject params) {
@@ -274,7 +276,7 @@ void remote_session::clear_target() {
     ++open_id_;
     connect_when_open_ = false;
     open_state_ = open_state::none;
-    connected_ = session_ready_ = false;
+    connected_ = session_ready_ = agent_up_ = false;
 }
 
 void remote_session::set_file_serving_dir(const QString& dir) {
@@ -317,7 +319,7 @@ void remote_session::send_connect() {
 
 void remote_session::disconnect_from_target() {
     connect_when_open_ = false;
-    connected_ = session_ready_ = false;
+    connected_ = session_ready_ = agent_up_ = false;
     send(QStringLiteral("target.disconnect"));
 }
 
@@ -385,6 +387,7 @@ void remote_session::set_times(const QString& kit_path, std::uint64_t atime, std
 }
 
 void remote_session::refresh_process_list() { send(QStringLiteral("process.list")); }
+void remote_session::check_processes()      { send(QStringLiteral("process.list"), {{"quiet", true}}); }
 void remote_session::refresh_threads(std::uint32_t pid)       { send(QStringLiteral("process.threads"),       {{"pid", QString::number(pid)}}); }
 void remote_session::refresh_modules(std::uint32_t pid)       { send(QStringLiteral("process.modules"),       {{"pid", QString::number(pid)}}); }
 void remote_session::refresh_mutexes(std::uint32_t pid)       { send(QStringLiteral("process.mutexes"),       {{"pid", QString::number(pid)}}); }
@@ -406,6 +409,7 @@ void remote_session::on_event(const QString& target, const QString& name, const 
         return;
     }
     if (!target.isEmpty() && target != handle_) return;
+    reply_is_ours_ = p.value("yours").toBool(true);   // a server from before this does not tell
     if (name == QLatin1String("target_renamed")) {
         record_.name = p.value("name").toString();
         return;
@@ -419,10 +423,12 @@ void remote_session::on_event(const QString& target, const QString& name, const 
     } else if (name == QLatin1String("tty")) {
         emit tty_text(p.value("text").toString());
     } else if (name == QLatin1String("tty_stream")) {
-        emit tty_stream_text(static_cast<std::uint8_t>(p.value("stream").toInt()), p.value("text").toString());
+        const auto text = p.value("text").toString();
+        emit tty_stream_text(static_cast<std::uint8_t>(p.value("stream").toInt()), text, p.contains("data") ? QByteArray::fromBase64(p.value("data").toString().toLatin1()) : text.toUtf8());
     } else if (name == QLatin1String("clear_console")) {
         emit clear_console();
     } else if (name == QLatin1String("debug_agent_ready")) {
+        agent_up_ = true;
         emit debug_agent_ready();
     } else if (name == QLatin1String("boot_mode")) {
         emit boot_mode_changed(p.value("mode").toString());
@@ -431,6 +437,7 @@ void remote_session::on_event(const QString& target, const QString& name, const 
     } else if (name == QLatin1String("cp_version")) {
         emit cp_version_received(p.value("version").toString());
     } else if (name == QLatin1String("target_down")) {
+        agent_up_ = false;
         emit target_went_down(p.value("reason").toString());
     } else if (name == QLatin1String("transfer_finished")) {
         emit transfer_finished();
@@ -484,7 +491,7 @@ void remote_session::on_event(const QString& target, const QString& name, const 
         using state = opentm::tm_core::tcp_connection::state;
         state_ = static_cast<state>(p.value("state").toInt());
         connected_ = (state_ != state::disconnected && state_ != state::error_state);
-        if (!connected_) session_ready_ = false;
+        if (!connected_) session_ready_ = agent_up_ = false;
         emit connection_state_changed(state_);
     } else if (name == QLatin1String("error")) {
         emit error(p.value("message").toString());
@@ -492,8 +499,10 @@ void remote_session::on_event(const QString& target, const QString& name, const 
         session_ready_ = connected_ = true;
         refresh_status();
         emit session_ready(static_cast<std::uint16_t>(p.value("token").toInt()), static_cast<std::uint16_t>(p.value("sub_token").toInt()));
+    } else if (name == QLatin1String("connection_ended")) {
+        emit connection_ended();
     } else if (name == QLatin1String("session_lost")) {
-        session_ready_ = false;
+        session_ready_ = agent_up_ = false;
         emit session_invalidated();
     } else if (name == QLatin1String("load_reply")) {
         emit load_ext_reply(static_cast<std::uint32_t>(num(p.value("status"))));

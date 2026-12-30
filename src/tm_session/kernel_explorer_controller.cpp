@@ -6,6 +6,8 @@
 
 #include <QStringLiteral>
 
+#include <utility>
+
 namespace opentm::tm_ui {
 
 namespace {
@@ -57,18 +59,21 @@ std::uint32_t kernel_explorer_controller::send_dbgp(
     return seq;
 }
 
-void kernel_explorer_controller::refresh_process_list() {
-    
+void kernel_explorer_controller::refresh_process_list(bool quiet) {
     process_state_.summaries.clear();
     process_state_.remaining_pids.clear();
     process_state_.got_list = false;
+    process_state_.quiet = quiet;
 
     const auto seq = send_dbgp(opentm::tm_core::dbgshl::cmd::get_process_list, 0, {});
     if (seq == 0) {
         emit log_message(QStringLiteral("    !! kernel_explorer: process_list send failed"));
         return;
     }
-    emit log_message(QStringLiteral("    <- KE: GET_PROCESS_LIST seq=0x%1").arg(seq, 8, 16, QChar('0')));
+    process_state_.seq = seq;
+    const auto client = session_->requests().asking;
+    if (!process_state_.clients.contains(client)) process_state_.clients.append(client);
+    if (!quiet) emit log_message(QStringLiteral("    <- KE: GET_PROCESS_LIST seq=0x%1").arg(seq, 8, 16, QChar('0')));
 }
 
 void kernel_explorer_controller::refresh_threads(std::uint32_t pid) {
@@ -171,9 +176,9 @@ void kernel_explorer_controller::on_frame_received(opentm::tm_core::deci3_frame 
 
     using namespace opentm::tm_core::dbgshl;
     switch (p.cmd) {
-    case cmd::get_process_list:           on_process_list_reply(*r); break;
-    case cmd::get_process_info:  on_process_info_reply(*r, p.pid); break;
-    case cmd::get_user_memory_stat: on_user_memory_stat_reply(*r, p.pid); break;
+    case cmd::get_process_list: if (r->req_id == process_state_.seq) on_process_list_reply(*r); break;
+    case cmd::get_process_info: if (p.round == process_state_.seq) on_process_info_reply(*r, p.pid); break;
+    case cmd::get_user_memory_stat: if (p.round == process_state_.seq) on_user_memory_stat_reply(*r, p.pid); break;
     case cmd::get_thread_list:            on_thread_list_reply(*r, p.pid); break;
     case cmd::get_ppu_thread_info:
         on_thread_info_reply(*r, p.pid, p.handle, p.round);
@@ -258,11 +263,11 @@ void kernel_explorer_controller::on_process_list_reply(
     const auto pids = opentm::tm_core::dbgp::parse_process_list(r);
     process_state_.got_list = true;
     if (pids.empty()) {
-        emit log_message(QStringLiteral("    -- KE: no running processes"));
-        emit process_list_ready({});
+        if (!process_state_.quiet) emit log_message(QStringLiteral("    -- KE: no running processes"));
+        maybe_emit_process_list();
         return;
     }
-    emit log_message(QStringLiteral("    -- KE: %1 process(es) - fetching info").arg(pids.size()));
+    if (!process_state_.quiet) emit log_message(QStringLiteral("    -- KE: %1 process(es) - fetching info").arg(pids.size()));
     for (const auto pid : pids) {
         process_summary entry;
         entry.pid = pid;
@@ -270,8 +275,8 @@ void kernel_explorer_controller::on_process_list_reply(
         process_state_.remaining_pids.push_back(pid);
 
         using namespace opentm::tm_core::dbgshl;
-        send_dbgp(cmd::get_process_info,    pid, {});
-        send_dbgp(cmd::get_user_memory_stat, pid, {});
+        send_dbgp(cmd::get_process_info,     pid, {}, 0, process_state_.seq);
+        send_dbgp(cmd::get_user_memory_stat, pid, {}, 0, process_state_.seq);
     }
 }
 
@@ -302,6 +307,7 @@ void kernel_explorer_controller::on_user_memory_stat_reply(
 void kernel_explorer_controller::maybe_emit_process_list() {
     if (!process_state_.got_list) return;
     if (!process_state_.remaining_pids.isEmpty()) return;
+    const answer_to who(session_->requests(), std::exchange(process_state_.clients, {}));
     emit process_list_ready(process_state_.summaries);
 }
 

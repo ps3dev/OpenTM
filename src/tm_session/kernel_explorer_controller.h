@@ -30,7 +30,7 @@ public:
     };
 
 public slots:
-    void refresh_process_list();
+    void refresh_process_list(bool quiet = false);
     void refresh_threads(std::uint32_t pid);
     void refresh_modules(std::uint32_t pid);
     void refresh_mutexes(std::uint32_t pid);
@@ -94,6 +94,9 @@ private:
         QList<process_summary> summaries;
         QList<std::uint32_t> remaining_pids;
         bool got_list = false;
+        bool quiet = false;
+        std::uint32_t seq = 0;      // the latest request; replies to those before it are not used
+        QList<quint64> clients;     // who gets the answer
     } process_state_;
 
     struct {

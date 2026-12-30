@@ -8,6 +8,8 @@
 #include <QWidget>
 
 #include <cstdint>
+#include <optional>
+#include <utility>
 
 class QPushButton;
 class QStandardItem;
@@ -56,6 +58,9 @@ private slots:
     void on_tree_expanded(const QModelIndex& idx);
     void on_tree_selection_changed();
 
+public:
+    void rebuild_on_next_list() { rebuild_ = true; }
+
 private:
     QStandardItem* find_or_create_category(QStandardItem* process_item, const QString& key);
     void populate_detail_table(std::uint32_t pid, const QString& category, int highlight_row);
@@ -82,6 +87,11 @@ private:
     QHash<std::uint32_t, QList<opentm::tm_core::dbgp::container_info>> containers_cache_;
     
     std::uint32_t current_process_pid() const;
+
+    // The list comes whenever any client of the session server asks. The tree is made new only if it is another one,
+    // or if it was asked for here: the console gives a program that is loaded again the same id.
+    std::optional<QList<std::pair<std::uint32_t, QString>>> shown_;
+    bool rebuild_ = false;
 };
 
 } // namespace opentm::tm_ui

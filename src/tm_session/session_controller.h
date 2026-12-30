@@ -1,6 +1,8 @@
 
 #pragma once
 
+#include "request_log.h"
+
 #include <tm_core/tsmp_codec.h>
 
 #include <tm_core/target_type.h>
@@ -38,6 +40,12 @@ public:
     opentm::tm_core::tsmp_boot_mode current_boot_mode() const noexcept { return boot_mode_; }
     std::uint16_t session_token() const noexcept { return session_token_; }
     std::uint16_t sub_token()     const noexcept { return sub_token_; }
+
+    // false also if it did not tell: it need not, on a connection that is made later
+    bool agent_is_up() const noexcept { return agent_up_; }
+    void set_agent_up(bool up) noexcept { agent_up_ = up; }
+    request_log& requests() noexcept { return requests_; }
+    const request_log& requests() const noexcept { return requests_; }
 
     std::uint32_t next_dbgshl_seq() noexcept { return dbgshl_seq_++; }
     bool is_dbgshl_stream_open() const noexcept { return dbgshl_stream_open_; }
@@ -90,6 +98,8 @@ private:
         opentm::tm_core::target_type::decr_tcp;
     bool                             dbgshl_stream_open_ = false;
     bool                             sdk_emitted_        = false;
+    bool                             agent_up_           = false;
+    request_log                      requests_;
 };
 
 } // namespace opentm::tm_ui

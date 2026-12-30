@@ -62,12 +62,16 @@ private:
     void handle_line(QIODevice* dev, const QByteArray& line);
 
     void send(QIODevice* dev, const QJsonObject& obj);
+    // the same, and tells each client whether it asked for this
+    void broadcast_reply(const managed* m, const QString& name, QJsonObject params);
     void broadcast_event(const QString& target, const QString& name, const QJsonObject& params);
 
     QTcpServer*        tcp_   = nullptr;
     QLocalServer*      local_ = nullptr;
     QList<QIODevice*>  clients_;
     QHash<QIODevice*, QByteArray> buffers_;
+    QHash<QIODevice*, quint64>    client_ids_;
+    quint64                       last_client_id_ = 0;
     QHash<QString, method>        methods_;
     QHash<QString, managed*>      sessions_;
     QIODevice*                    owner_ = nullptr;

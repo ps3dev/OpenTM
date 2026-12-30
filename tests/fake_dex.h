@@ -54,6 +54,10 @@ struct fake_dex {
     bool program_runs  = false;    // from the load on
     std::vector<std::byte> last_load;
     int  commands = 0;             // to the communications processor
+    int  agent_ms = 50;            // from the session to the agent
+    int  loads_without_agent = 0;
+    struct file_request { std::uint32_t seq, op, id; };
+    std::function<void(file_request)> on_file;   // answers it, or not
     int  silent = 0;               // so many connections are taken without an answer
 
     fake_dex() {
@@ -128,6 +132,16 @@ struct fake_dex {
         send(core::deci3_direction::target_to_host, 0x0200, 0x02100000, reply);
     }
 
+    void answer_file(std::uint32_t seq, std::uint32_t reply, std::uint32_t result = 0, std::uint32_t id = 0) {
+        std::vector<std::byte> p;
+        put(p, 0x8020000f, 4);
+        put(p, seq, 4);
+        put(p, 28, 4);
+        put(p, 0, 8);
+        for (std::uint32_t word : {reply, 0u, result, 0u, id, 0u, 0u}) put(p, word, 4);
+        send(core::deci3_direction::target_to_host, 0x0200, 0x02100000, p);
+    }
+
     void prints(int channel, const std::string& text) {
         std::vector<std::byte> p;
         put(p, 0, 4);
@@ -157,7 +171,8 @@ struct fake_dex {
             if (!r.frame) return;
             rx.erase(rx.begin(), rx.begin() + static_cast<std::ptrdiff_t>(r.consumed));
             const auto& p = r.frame->payload;
-            if (r.frame->category == 0x0200 && get(p, 0, 4) == 4) ++loads;
+            if (r.frame->category == 0x0200 && get(p, 0, 4) == 4) { ++loads; loads_without_agent += !agent_is_up; }
+            if (r.frame->category == 0x0200 && get(p, 0, 4) == 0x20000f && on_file) on_file({get(p, 4, 4), get(p, 16, 4), get(p, 20, 4)});
             if (r.frame->category == 0x0200 && get(p, 0, 4) == 2) ++attaches;
             if (r.frame->category == 0x0200) debug_agent(p);
             if (r.frame->category == 0x0200 && get(p, 0, 4) == 0x20000a && (get(p, 20, 4) & 7) == 4) watch_off.push_back(get(p, 20, 4) & ~7u);
@@ -172,7 +187,7 @@ struct fake_dex {
             put(reply, cmd + 1, 2);
             put(reply, 0, 16);
             send(core::deci3_direction::target_to_manager, 0x0020, 0x00ff0000, reply);
-            if (cmd == 0x3100 && !agent_first) QTimer::singleShot(50, sock, [this] { agent_up(); });
+            if (cmd == 0x3100 && !agent_first) QTimer::singleShot(agent_ms, sock, [this] { agent_up(); });
             if (cmd == 0x3002) boot_value = get(p, 8 + 16 + 4, 4);
             if (cmd == 0x2006 || cmd == 0x200a || cmd == 0x2106 || cmd == 0x210a) {
                 reset_cmd   = cmd;

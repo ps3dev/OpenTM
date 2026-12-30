@@ -82,7 +82,7 @@ Anything that asks the *target* for data replies immediately with an acknowledge
 <- {"event":"directory","target":"decr","params":{"path":"/dev_hdd0/","entries":[...]}}
 ```
 
-Correlate on `target` plus the event name, plus `pid` for the per-process queries.
+Every client gets the event. In `directory`, `processes`, `file_op`, `transfer_finished`, `transfer_failed`, `load_reply` and `install_reply` the parameter `yours` tells whether this client asked for it. For the per-process queries correlate on `target`, the event name and `pid`.
 
 ## Power control does not need a session
 
@@ -100,13 +100,16 @@ The consequence for a client: after one of these the target is **not** connected
 | `conn_state` | socket state changed - `state` is the `tcp_connection` enum |
 | `session_ready` | handshake complete; carries `token`, `sub_token` |
 | `session_lost` | session reaped or connection dropped |
+| `connection_ended` | the connection is gone, and the server does not try to bring it back |
+| `file_op` | result of `fs.delete`, `fs.rename`, `fs.mkdir`, `fs.chmod` or `fs.utime` - `op`, `status` |
+| `transfer_finished` / `transfer_failed` | end of `fs.upload` or `fs.download` / it was refused - `result`, or `0xffffffff` if the console dropped it. It does one transfer at a time: a new one, of any client, replaces the one before |
 | `debug_agent_ready` | the kit's debug agent came up |
 | `sdk_version` / `cp_version` | versions harvested during the handshake |
 | `directory` | reply to `fs.list` - `path`, `entries[]` |
-| `processes` | reply to `process.list` |
+| `processes` | reply to `process.list`, which leaves out the log lines with `quiet` |
 | `objects` | reply to any `process.*` drill-down - `kind`, `pid`, `items[]` |
 | `tty` | console output as it arrives |
-| `tty_stream` | the same, split by stream number |
+| `tty_stream` | the same, split by stream number - `stream`, `text`, and in `data` the bytes as the console sent them, in base64 |
 | `clear_console` | a load asked for the console to be cleared |
 | `load_reply` / `install_reply` | LV2 status of a load or install |
 | `install_progress` / `install_finished` | percent, then the install path |
@@ -148,7 +151,7 @@ Call `server.methods` for the live list - each entry reports whether it mutates,
 | method | notes |
 |---|---|
 | `target.close` | |
-| `target.status` | host/port/type/state, tty cursor |
+| `target.status` | host/port/type/state, tty cursor; `agent_up` is false also if the console did not tell |
 | `target.connect` | |
 | `target.disconnect` | |
 | `target.serve_dir` | `dir` - the host directory exposed as `/app_home/` |

@@ -31,9 +31,6 @@ void file_explorer_controller::list_directory(const QString& path) {
         return;
     }
 
-    pending_path_ = path;
-
-
     const std::uint32_t dbgshl_sb = session_->dbgshl_sb();
     auto build_dfmp_frame = [dbgshl_sb](std::uint32_t cmd, std::uint32_t seq, const QByteArray& body) {
         return dbgshl_frame(dbgshl_sb, cmd, seq, body);
@@ -71,11 +68,12 @@ void file_explorer_controller::list_directory(const QString& path) {
             session_->mark_dbgshl_stream_open();
         }
 
-        open_seq_ = 0;
-        list_seq_ = session_->next_dbgshl_seq();
+        const auto list_seq = session_->next_dbgshl_seq();
         const auto body = dex_body(0x1a, path.toUtf8());
-        if (connection_->send_frame(build_dfmp_frame(dfmp_op_cmd::file_operation, list_seq_, body))) {
-            emit log_message(tr("    <- DFMP list_directory DEX(%1) param_c=0x1a " "seq=0x%2 (%3B body)") .arg(path).arg(list_seq_, 8, 16, QChar('0')) .arg(body.size()));
+        if (connection_->send_frame(build_dfmp_frame(dfmp_op_cmd::file_operation, list_seq, body))) {
+            pending_lists_.insert(list_seq, path);
+            session_->requests().sent(list_seq);
+            emit log_message(tr("    <- DFMP list_directory DEX(%1) param_c=0x1a " "seq=0x%2 (%3B body)") .arg(path).arg(list_seq, 8, 16, QChar('0')) .arg(body.size()));
         }
         return;
     }
@@ -137,6 +135,7 @@ void file_explorer_controller::list_directory(const QString& path) {
         const auto xfer_seq = session_->next_dbgshl_seq();
         const auto xfer = build_dfmp_frame(dfmp_op_cmd::file_operation, xfer_seq, xfer_body);
         if (connection_->send_frame(xfer)) {
+            session_->requests().transfer_sent(xfer_seq, 2, request_log::nobody);
             emit log_message(tr("    <- DFMP DA-init transfer (cmd=0x0020000F param_c=0x12, seq=0x%1, %2B body)").arg(xfer_seq, 8, 16, QChar('0')).arg(xfer_body.size()));
         }
         session_->mark_dbgshl_stream_open();
@@ -150,16 +149,18 @@ void file_explorer_controller::list_directory(const QString& path) {
     QByteArray opendir_qb(reinterpret_cast<const char*>(opendir_body.data()), static_cast<int>(opendir_body.size()));
     QByteArray getentries_qb(reinterpret_cast<const char*>(getentries_body.data()), static_cast<int>(getentries_body.size()));
 
-    open_seq_ = session_->next_dbgshl_seq();
-    const auto opendir_frame = build_dfmp_frame(dfmp_op_cmd::open_directory, open_seq_, opendir_qb);
+    const auto open_seq = session_->next_dbgshl_seq();
+    const auto opendir_frame = build_dfmp_frame(dfmp_op_cmd::open_directory, open_seq, opendir_qb);
     if (connection_->send_frame(opendir_frame)) {
-        emit log_message(tr("    <- DFMP open_directory(%1) seq=0x%2").arg(path).arg(open_seq_, 8, 16, QChar('0')));
+        emit log_message(tr("    <- DFMP open_directory(%1) seq=0x%2").arg(path).arg(open_seq, 8, 16, QChar('0')));
     }
 
-    list_seq_ = session_->next_dbgshl_seq();
-    const auto getentries_frame = build_dfmp_frame(dfmp_op_cmd::file_operation, list_seq_, getentries_qb);
+    const auto list_seq = session_->next_dbgshl_seq();
+    const auto getentries_frame = build_dfmp_frame(dfmp_op_cmd::file_operation, list_seq, getentries_qb);
     if (connection_->send_frame(getentries_frame)) {
-        emit log_message(tr("    <- DFMP get_entries(%1) seq=0x%2").arg(path).arg(list_seq_, 8, 16, QChar('0')));
+        pending_lists_.insert(list_seq, path);
+        session_->requests().sent(list_seq);
+        emit log_message(tr("    <- DFMP get_entries(%1) seq=0x%2").arg(path).arg(list_seq, 8, 16, QChar('0')));
     }
 }
 
@@ -167,6 +168,10 @@ namespace {
 
 QByteArray to_qba(const std::vector<std::byte>& v) {
     return QByteArray(reinterpret_cast<const char*>(v.data()), static_cast<int>(v.size()));
+}
+
+std::uint32_t transfer_id(const std::vector<std::byte>& body) {
+    return opentm::tm_core::read_be_u32(std::span<const std::byte>(body), 4);
 }
 
 } // namespace
@@ -194,6 +199,7 @@ void file_explorer_controller::download_file(const QString& kit_path, const QStr
         size);
 
     if (const auto seq = send_dfmp(dfmp_op_cmd::file_operation, to_qba(body), tr("Download"))) {
+        session_->requests().transfer_sent(seq, transfer_id(body));
         emit log_message(tr("    <- DFMP transfer %1 -> %2 (%3B, seq=0x%4)").arg(kit_path, host_path).arg(size).arg(seq, 8, 16, QChar('0')));
         emit status_message(tr("Downloading %1").arg(kit_path));
     }
@@ -220,6 +226,7 @@ void file_explorer_controller::upload_file(const QString& host_path, const QStri
         mtime);
 
     if (const auto seq = send_dfmp(dfmp_op_cmd::file_operation, to_qba(body), tr("Upload"))) {
+        session_->requests().transfer_sent(seq, transfer_id(body));
         emit log_message(tr("    <- DFMP transfer %1 -> %2 (%3B, seq=0x%4)").arg(host_path, kit_path).arg(fi.size()).arg(seq, 8, 16, QChar('0')));
         emit status_message(tr("Uploading %1").arg(fi.fileName()));
     }
@@ -231,6 +238,7 @@ void file_explorer_controller::delete_file(const QString& kit_path) {
 
     if (const auto seq = send_dfmp(dfmp_op_cmd::file_operation, to_qba(body), tr("Delete"))) {
         pending_ops_.insert(seq, QStringLiteral("delete"));
+        session_->requests().sent(seq);
         emit log_message(tr("    <- DFMP delete %1 (seq=0x%2)").arg(kit_path).arg(seq, 8, 16, QChar('0')));
         emit status_message(tr("Deleting %1").arg(kit_path));
     }
@@ -242,6 +250,7 @@ void file_explorer_controller::rename_file(const QString& from, const QString& t
 
     if (const auto seq = send_dfmp(dfmp_op_cmd::file_operation, to_qba(body), tr("Rename"))) {
         pending_ops_.insert(seq, QStringLiteral("rename"));
+        session_->requests().sent(seq);
         emit log_message(tr("    <- DFMP rename %1 -> %2 (seq=0x%3)").arg(from, to).arg(seq, 8, 16, QChar('0')));
         emit status_message(tr("Renaming %1").arg(from));
     }
@@ -253,6 +262,7 @@ void file_explorer_controller::make_directory(const QString& kit_path, std::uint
 
     if (const auto seq = send_dfmp(dfmp_op_cmd::file_operation, to_qba(body), tr("New folder"))) {
         pending_ops_.insert(seq, QStringLiteral("mkdir"));
+        session_->requests().sent(seq);
         emit log_message(tr("    <- DFMP mkdir %1 mode=0%2 (seq=0x%3)").arg(kit_path).arg(mode & 0777, 0, 8).arg(seq, 8, 16, QChar('0')));
         emit status_message(tr("Creating %1").arg(kit_path));
     }
@@ -264,6 +274,7 @@ void file_explorer_controller::set_permissions(const QString& kit_path, std::uin
 
     if (const auto seq = send_dfmp(dfmp_op_cmd::file_operation, to_qba(body), tr("Permissions"))) {
         pending_ops_.insert(seq, QStringLiteral("chmod"));
+        session_->requests().sent(seq);
         emit log_message(tr("    <- DFMP chmod %1 mode=0%2 (seq=0x%3)").arg(kit_path).arg(mode & 0777, 0, 8).arg(seq, 8, 16, QChar('0')));
         emit status_message(tr("Setting permissions on %1").arg(kit_path));
     }
@@ -275,6 +286,7 @@ void file_explorer_controller::set_times(const QString& kit_path, std::uint64_t 
 
     if (const auto seq = send_dfmp(dfmp_op_cmd::file_operation, to_qba(body), tr("Time settings"))) {
         pending_ops_.insert(seq, QStringLiteral("utime"));
+        session_->requests().sent(seq);
         emit log_message(tr("    <- DFMP utime %1 atime=%2 mtime=%3 (seq=0x%4)").arg(kit_path).arg(atime).arg(mtime).arg(seq, 8, 16, QChar('0')));
         emit status_message(tr("Setting timestamps on %1").arg(kit_path));
     }
@@ -288,26 +300,30 @@ void file_explorer_controller::on_dfmp_op_reply(std::uint32_t seq, std::uint32_t
     } else {
         emit log_message(tr("       !! %1 failed, status=0x%2").arg(named).arg(status, 8, 16, QChar('0')));
     }
+    const answer_to who(session_->requests(), {session_->requests().take(seq)});
     emit file_op_finished(named, status);
 }
 
 void file_explorer_controller::on_dfmp_get_entries_reply(std::uint32_t seq, QByteArray body) {
     using namespace opentm::tm_core;
-    if (list_seq_ == 0 || seq != list_seq_) return;
+    const auto it = pending_lists_.constFind(seq);
+    if (it == pending_lists_.cend()) return;
+    const QString path = *it;
+    pending_lists_.erase(it);
 
     std::span<const std::byte> body_span{reinterpret_cast<const std::byte*>(body.constData()), static_cast<std::size_t>(body.size()) };
     auto entries = session_->is_cfw_dex() ? parse_get_entries_reply_dex(body_span) : parse_get_entries_reply(body_span);
 
-    emit log_message(tr("       >> DFMP listing %1 -> %2 entries").arg(pending_path_).arg(entries.size()));
-    emit status_message(tr("Listed %1 (%2 entries)").arg(pending_path_).arg(entries.size()));
+    emit log_message(tr("       >> DFMP listing %1 -> %2 entries").arg(path).arg(entries.size()));
+    emit status_message(tr("Listed %1 (%2 entries)").arg(path).arg(entries.size()));
 
-    emit directory_listed(pending_path_, std::move(entries));
-    list_seq_ = 0;
+    const answer_to who(session_->requests(), {session_->requests().take(seq)});
+    emit directory_listed(path, std::move(entries));
 }
 
 void file_explorer_controller::on_session_invalidated() {
-    open_seq_ = 0;
-    list_seq_ = 0;
+    pending_lists_.clear();
+    pending_ops_.clear();
 }
 
 } // namespace opentm::tm_ui

@@ -31,6 +31,7 @@ public:
 
     bool is_connected() const override      { return connected_; }
     bool is_session_ready() const override  { return session_ready_; }
+    bool agent_is_up() const override       { return agent_up_; }
     QString peer_summary() const override   { return peer_; }
     opentm::tm_core::tcp_connection::state connection_state() const override {
         return state_;
@@ -61,6 +62,8 @@ public:
 
     void refresh_lpar_status() override;
     void refresh_process_list() override;
+    void check_processes() override;
+    bool reply_is_ours() const override     { return reply_is_ours_; }
     void refresh_threads(std::uint32_t pid) override;
     void refresh_modules(std::uint32_t pid) override;
     void refresh_mutexes(std::uint32_t pid) override;
@@ -113,6 +116,8 @@ private:
     QString       open_error_;
     bool          connected_     = false;
     bool          session_ready_ = false;
+    bool          agent_up_      = false;
+    bool          reply_is_ours_ = true;
     QString       peer_;
     QString       server_gone_reason_;
     opentm::tm_core::tcp_connection::state state_ =

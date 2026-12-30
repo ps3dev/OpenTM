@@ -284,6 +284,8 @@ void session_controller::on_connection_state(opentm::tm_core::tcp_connection::st
         session_ready_      = false;
         dbgshl_stream_open_ = false;
         sdk_emitted_        = false;
+        agent_up_           = false;
+        requests_.forget();
     }
 }
 
@@ -415,6 +417,7 @@ void session_controller::on_session_reaped(std::uint16_t reaped_token) {
     sub_token_          = 0;
     session_ready_      = false;
     dbgshl_stream_open_ = false;
+    requests_.forget();
     emit status_message(tr("Kit reaped our session - re-initialising..."));
     emit session_invalidated();
 
@@ -452,7 +455,9 @@ void session_controller::on_server_rejection(std::uint8_t kind) {
     emit status_message(tr("DCMP error: %1%2").arg(name).arg(QString::fromLatin1(hint)));
 
     const bool kit_is_down = kind == dcmp::error_code::system_off || kind == dcmp::error_code::system_suspended || kind == dcmp::error_code::lpar_none || kind == dcmp::error_code::lpar_suspended || kind == dcmp::error_code::noconnect;
+    if (kit_is_down) agent_up_ = false;
     if (kit_is_down && session_ready_) {
+        requests_.forget();
         session_ready_ = false;
         emit session_invalidated();
     }
@@ -478,6 +483,7 @@ void session_controller::on_boot_param(quint64 value, bool in_effect) {
 void session_controller::on_debug_agent_up() {
     emit log_message(QStringLiteral("       *** debug-agent up - kicking file-explorer auto-list"));
     dbgshl_stream_open_ = false;
+    agent_up_ = true;
     emit debug_agent_ready();
 }
 

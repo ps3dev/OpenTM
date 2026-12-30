@@ -2,6 +2,18 @@
 
 #include <QTcpSocket>
 
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+#endif
+
 #include <span>
 #include <vector>
 
@@ -18,6 +30,35 @@ constexpr const char* role_name(tcp_connection::socket_role w) noexcept {
     case tcp_connection::socket_role::drfp:    return "drfp";
     }
     return "?";
+}
+
+// A console that is switched off does not close the connection. Without this, that stays unnoticed for as long as
+// nothing is sent, and for many minutes otherwise. The system of the console answers the probes, not the debug agent.
+void notice_silence(QTcpSocket* s) {
+    s->setSocketOption(QAbstractSocket::KeepAliveOption, 1);
+    [[maybe_unused]] const auto set = [s](int option, int value) {
+        ::setsockopt(s->socketDescriptor(), IPPROTO_TCP, option, reinterpret_cast<const char*>(&value), sizeof value);
+    };
+    // nothing to send: asked after 4 s, then every 2 s, given up after 3 without an answer
+#if defined(TCP_KEEPIDLE)
+    set(TCP_KEEPIDLE, 4);
+#elif defined(TCP_KEEPALIVE)   // macOS
+    set(TCP_KEEPALIVE, 4);
+#endif
+#ifdef TCP_KEEPINTVL
+    set(TCP_KEEPINTVL, 2);
+#endif
+#ifdef TCP_KEEPCNT
+    set(TCP_KEEPCNT, 3);
+#endif
+    // something was sent and is not confirmed: there are no probes then
+#if defined(TCP_USER_TIMEOUT)
+    set(TCP_USER_TIMEOUT, 10000);
+#elif defined(TCP_RXT_CONNDROPTIME)   // macOS
+    set(TCP_RXT_CONNDROPTIME, 10);
+#elif defined(TCP_MAXRT)   // Windows
+    set(TCP_MAXRT, 10);
+#endif
 }
 
 } // namespace
@@ -129,6 +170,7 @@ void tcp_connection::set_state(state s) {
 void tcp_connection::on_connected(which w) {
     auto* s = sockets_[static_cast<int>(w)];
     s->setSocketOption(QAbstractSocket::LowDelayOption, 1);
+    notice_silence(s);
     emit log_message(QStringLiteral("    -- socket %1 (%2) connected, local port %3").arg(static_cast<int>(w)).arg(role_name(w)).arg(s->localPort()));
     // decr chains the three sockets up one after another
     switch (w) {

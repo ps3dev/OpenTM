@@ -31,6 +31,8 @@ public:
 
     bool is_connected() const override;
     bool is_session_ready() const override;
+    bool agent_is_up() const override { return session_.agent_is_up(); }
+    bool reply_is_ours() const override { return answered().isEmpty() || answered().contains(0); }
     QString peer_summary() const override;
     opentm::tm_core::tcp_connection::state connection_state() const override {
         return conn_.current_state();
@@ -86,6 +88,7 @@ public:
 
     void refresh_lpar_status() override             { actions_.request_lpar_status(); }
     void refresh_process_list() override            { kernel_.refresh_process_list(); }
+    void check_processes() override                 { kernel_.refresh_process_list(true); }
     void refresh_threads(std::uint32_t pid) override      { kernel_.refresh_threads(pid); }
     void refresh_modules(std::uint32_t pid) override      { kernel_.refresh_modules(pid); }
     void refresh_mutexes(std::uint32_t pid) override      { kernel_.refresh_mutexes(pid); }
@@ -121,6 +124,10 @@ public:
     debug_controller*                debugger()   { return &debug_; }
     host_file_server*                files()      { return &files_; }
     frame_dispatcher*                dispatcher() { return &disp_; }
+
+    // for the session server: the client whose call is handled, and those that the signal being emitted answers
+    void set_asking(quint64 client) { session_.requests().asking = client; }
+    const QList<quint64>& answered() const { return session_.requests().answered; }
 
     void set_auto_reconnect(bool on) override { auto_reconnect_ = on; }
     bool is_reconnecting() const noexcept { return reconnect_timer_.isActive(); }

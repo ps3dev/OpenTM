@@ -83,7 +83,7 @@ To use a program on the console like one on this computer, `--stdio` writes what
 opentm_cli --target PS3Dev --serve build --load build/game.self --stdio psl1ght --quiet > out.txt 2> err.txt
 ```
 
-`psl1ght` or `sdk` says what the program is built with, because a PSL1GHT program uses the stream for its stdout that the SDK has for stderr. The messages of `opentm_cli` go to stderr, with `--quiet` only errors. Without `--load` it shows what is printed until Ctrl+C. The exit code is that of `opentm_cli`; the console does not report the one of the program.
+`psl1ght` or `sdk` says what the program is built with, because a PSL1GHT program uses the stream for its stdout that the SDK has for stderr. The messages of `opentm_cli` go to stderr, with `--quiet` only errors. Without `--load` it shows what is printed until Ctrl+C, also after a restart of the console: a lost connection is tried again for some minutes (a console that is switched off is noticed after about 10 seconds), and if that fails it ends with exit code 2. The exit code is that of `opentm_cli`; the console does not report the one of the program.
 
 `--reset` combined with `--load` reboots first and holds the load until the debug agent is back, rather than firing it at a console on its way down.
 

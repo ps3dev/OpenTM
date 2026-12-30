@@ -426,6 +426,7 @@ kernel_explorer_panel::~kernel_explorer_panel() = default;
 
 void kernel_explorer_panel::on_refresh_clicked() {
     status_label_->setText(tr("Fetching process list..."));
+    rebuild_on_next_list();
     emit refresh_requested();
 }
 
@@ -474,6 +475,7 @@ QStandardItem* kernel_explorer_panel::find_or_create_category(
 }
 
 void kernel_explorer_panel::clear() {
+    shown_.reset();
     model_->removeRows(0, model_->rowCount());
     detail_->setRowCount(0);
     threads_cache_.clear();
@@ -486,9 +488,25 @@ void kernel_explorer_panel::clear() {
     status_label_->setText(tr("Target disconnected."));
 }
 
+namespace {
+
+QString process_title(const session_api::process_summary& p) {
+    return QStringLiteral("Process, ID = %1, Total Memory = %2").arg(hex32(p.pid)).arg(format_bytes(static_cast<std::uint64_t>(p.memory.local_memory) + p.memory.local_text + p.memory.prx_text + p.memory.prx_data + p.memory.remain_memory));
+}
+
+} // namespace
+
 void kernel_explorer_panel::on_process_list_ready(
     QList<session_api::process_summary> processes)
 {
+    QList<std::pair<std::uint32_t, QString>> now;
+    for (const auto& p : processes) now.append({p.pid, QString::fromStdString(p.info.self_path)});
+    if (!std::exchange(rebuild_, false) && shown_ == now) {
+        for (qsizetype i = 0; i < processes.size(); ++i) model_->item(static_cast<int>(i), 0)->setText(process_title(processes[i]));
+        return;
+    }
+    shown_ = now;
+
     const auto expanded_snapshot = snapshot_expanded(tree_, model_);
 
     model_->removeRows(0, model_->rowCount());
@@ -505,8 +523,7 @@ void kernel_explorer_panel::on_process_list_ready(
     }
     status_label_->setText(tr("%1 process(es). Expand to drill down.").arg(processes.size()));
     for (const auto& p : processes) {
-        const auto title = QStringLiteral("Process, ID = %1, Total Memory = %2").arg(hex32(p.pid)).arg(format_bytes(static_cast<std::uint64_t>(p.memory.local_memory) + p.memory.local_text + p.memory.prx_text + p.memory.prx_data   + p.memory.remain_memory));
-        auto* root = new QStandardItem(title);
+        auto* root = new QStandardItem(process_title(p));
         root->setEditable(false);
         root->setData(kind_process, kind_role);
         root->setData(p.pid, pid_role);

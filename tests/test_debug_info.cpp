@@ -1,6 +1,8 @@
 #include "recorded_stop.h"
 
 #include <tm_core/debug_info.h>
+#include <tm_core/elf_symbols.h>
+#include <tm_core/source_lookup.h>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -104,6 +106,14 @@ const debug_type::member& member_of(const debug_type& t, const std::string& name
 }
 
 using strings = std::vector<std::string>;
+
+std::map<std::string, type_id> variables_of(const debug_info& info, const symbol_table& symbols, const std::string& function) {
+    std::map<std::string, type_id> out;
+    const auto named = functions_named(symbols, function);
+    REQUIRE_FALSE(named.empty());
+    for (const auto& v : info.variables_at(named[0]->address + 12)) out.emplace(v.name, v.type);
+    return out;
+}
 
 } // namespace
 
@@ -281,4 +291,59 @@ TEST_CASE("debug info: files without it, and damaged ones", "[debug_info]") {
         }
     }
     SUCCEED("it came to an end");
+}
+
+TEST_CASE("debug info: what a lambda captures, and a union without a name", "[debug_info]") {
+    debug_info info;
+    REQUIRE(info.load(OPENTM_SOURCE_DIR "/tests/data/names.elf"));
+    symbol_table symbols;
+    REQUIRE(symbols.load(OPENTM_SOURCE_DIR "/tests/data/names.elf"));
+    bool found = false;
+    for (const auto& f : symbols.functions()) {
+        strings names;
+        for (const auto& v : info.variables_at(f.address + f.size / 2)) names.push_back(v.name);
+        CHECK(std::find(names.begin(), names.end(), "__closure") == names.end());
+        if (std::find(names.begin(), names.end(), "inside") == names.end()) continue;
+        found = true;
+        CHECK(names == strings{"z", "q", "this", "inside"});
+    }
+    CHECK(found);
+    const auto all = variables_of(info, symbols, "plain");
+    CHECK(all.contains("whole"));
+    CHECK(all.contains("part"));
+}
+
+TEST_CASE("debug info: names of types are written as in C", "[debug_info]") {
+    debug_info info;
+    REQUIRE(info.load(OPENTM_SOURCE_DIR "/tests/data/names.elf"));
+    symbol_table symbols;
+    REQUIRE(symbols.load(OPENTM_SOURCE_DIR "/tests/data/names.elf"));
+    const auto all = variables_of(info, symbols, "plain");
+    const std::map<std::string, std::string> expected{
+        {"fixed", "const int[2][3]"}, {"calls", "int (*[3])(int)"}, {"to_calls", "int (*(*)[3])(int)"}, {"to_array", "int (*)[4]"},
+        {"pointers", "int *[4]"}, {"words", "const char * const[2]"}, {"to_words", "const char * const *"}, {"constant", "char * const *"},
+        {"changing", "volatile int"}, {"maker", "int (*(*)(char))(int)"}, {"same", "int (&)[2][3]"}, {"c", "colour"}, {"to_tail", "tail *"},
+    };
+    for (const auto& [name, type] : expected) {
+        INFO(name);
+        REQUIRE(all.contains(name));
+        CHECK(info.type(all.at(name)).name == type);
+    }
+}
+
+TEST_CASE("debug info: a type that is not found is unknown, not void", "[debug_info]") {
+    debug_info info;
+    REQUIRE(info.load(OPENTM_SOURCE_DIR "/tests/data/names-signatures.elf"));
+    symbol_table symbols;
+    REQUIRE(symbols.load(OPENTM_SOURCE_DIR "/tests/data/names-signatures.elf"));
+    const auto all = variables_of(info, symbols, "plain");
+    for (const char* name : {"c", "t"}) {
+        INFO(name);
+        const auto& type = info.type(all.at(name));
+        CHECK(type.kind == type_kind::unknown);
+        CHECK(type.name == "?");
+        CHECK(type.size == 0);
+    }
+    CHECK(info.type(all.at("to_tail")).name == "? *");
+    CHECK(info.type(all.at("changing")).name == "volatile int");
 }

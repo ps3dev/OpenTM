@@ -16,6 +16,8 @@ namespace opentm::tm_core {
 
 // where the type is described in .debug_info; 0 is void
 using type_id = std::uint64_t;
+// The type is somewhere this does not look, as with -fdebug-types-section. Its kind is unknown, its name "?" and its size 0.
+inline constexpr type_id unknown_type = ~type_id{0};
 
 enum class type_kind { none, boolean, character, signed_integer, unsigned_integer, floating, enumeration, pointer, reference, structure, array, function, unknown };
 
@@ -70,6 +72,12 @@ struct value_location {
         not_supported,
     };
     enum class where { nowhere, memory, in_register, constant };
+    // A part is bit_size bits long, or as long as the whole value if that is 0.
+    // - in memory it is there as the program has it, big-endian
+    // - in a register, and as a constant in number, it is in the lowest bits. What is above them can be anything, so cut it
+    //   to its size, and extend the sign from there. A float in f0 to f31 is kept as a double and has to be converted.
+    // - a constant in bytes is as it would be in memory
+    // More than one part: the first one has the first bytes of the value.
     struct part {
         where                  place = where::nowhere;
         std::uint64_t          number = 0;    // the address, the register or the value
@@ -177,6 +185,8 @@ private:
 
     debug_type  read_type(type_id id, int depth) const;
     std::string type_name(type_id id, int depth) const;
+    struct qualifiers { bool is_const = false, is_volatile = false, is_atomic = false; };
+    std::string declaration(type_id id, const std::string& inner, qualifiers q, int depth) const;
 
     std::vector<std::byte> info_, abbrev_, str_, line_str_, str_offsets_, addr_, loc_, loclists_, ranges_, rnglists_;
     std::map<std::uint64_t, abbreviations>          abbreviations_;

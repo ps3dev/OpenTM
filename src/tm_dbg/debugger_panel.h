@@ -42,15 +42,15 @@ class debugger_panel : public QWidget {
 public:
     explicit debugger_panel(QWidget* parent = nullptr);
     struct pane_spec {
-        QString            title;
-        QString            id;
-        QWidget*           body = nullptr;
-        Qt::DockWidgetArea area = Qt::BottomDockWidgetArea;
+        QString  title;
+        QString  id;
+        QWidget* body = nullptr;
     };
     const QList<pane_spec>& panes() const { return panes_; }
     console_panel* tty() const { return tty_; }
     QToolBar* run_toolbar() const { return toolbar_; }
-    QWidget*  code_widget() const;
+    // the pane with the disassembly has come into view
+    void on_disassembly_shown();
 
     void append_log_line(const QString& line);
     bool load_symbols(const QString& path, QString* error = nullptr);
@@ -94,10 +94,11 @@ signals:
     void threads_requested(std::uint32_t pid);
     void modules_requested(std::uint32_t pid);
     void thread_list_refresh_requested();
+    void disassembly_requested();
 
 private:
     void build_ui();
-    void add_pane(const QString& title, const QString& id, QWidget* body, Qt::DockWidgetArea area);
+    void add_pane(const QString& title, const QString& id, QWidget* body);
     void refresh_actions();
     void go_to_address();
     void show_code_at(quint64 address, quint64 source_address = 0);
@@ -108,6 +109,8 @@ private:
     void end_run_to_main();
     void request_disassembly(quint64 address);
     void toggle_breakpoint_here();
+    void toggle_breakpoint();
+    bool disassembly_on_screen() const;
     void step_into();
     void step_over();
     void step_out();
@@ -176,6 +179,7 @@ private:
     quint64 stack_top_ = 0;
     std::optional<opentm::tm_core::ppc_insn> pc_insn_;
     quint64 focus_address_ = 0;
+    bool    scroll_when_shown_ = false;   // the disassembly changed while it was hidden
     quint64 step_from_ = 0;
     bool    run_to_main_ = false;
     quint64 main_breakpoint_ = 0;   // ours, gone once the program stops

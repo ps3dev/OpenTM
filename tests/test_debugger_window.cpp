@@ -5,6 +5,7 @@
 
 #include <tm_dbg/debugger_panel.h>
 #include <tm_dbg/debugger_window.h>
+#include <tm_dbg/source_panel.h>
 #include <tm_dbg/target_address_dialog.h>
 #include <tm_session/app_settings.h>
 #include <tm_session/stored_targets.h>
@@ -16,6 +17,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
+#include <QDockWidget>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QJsonArray>
@@ -688,6 +690,128 @@ struct answer {
 };
 
 } // namespace
+
+TEST_CASE("every pane of the debugger can be hidden, the disassembly as well", "[debugger_window]") {
+    ensure_app();
+    const auto forget = [] {
+        QSettings().remove(QStringLiteral("debugger/geometry"));
+        QSettings().remove(QStringLiteral("debugger/panes"));
+    };
+    forget();
+    const session_backend in_process;
+    const auto settle = [] { wait_for([] { return false; }, 100); };
+    const auto pane = [](const debugger_window& w, const char* id) {
+        auto* dock = w.findChild<QDockWidget*>(QLatin1String(id));
+        REQUIRE(dock);
+        return dock;
+    };
+    const auto view_entry = [](const debugger_window& w, const char* text) -> QAction* {
+        for (auto* m : w.findChildren<QMenu*>()) {
+            if (m->title() != "&View") continue;
+            emit m->aboutToShow();
+            for (auto* a : m->actions()) {
+                if (a->text() == QLatin1String(text)) return a;
+            }
+        }
+        return nullptr;
+    };
+    {
+        debugger_window w(in_process, {});
+        w.show();
+        settle();
+        const auto* source = pane(w, "pane_source");
+        const auto* code   = pane(w, "pane_disassembly");
+        CHECK(code->isVisible());
+        CHECK(code->geometry().top() > source->geometry().bottom());
+        const auto* right = pane(w, "pane_registers");
+        CHECK(source->width() > right->width());
+        w.resize(1800, 1000);
+        settle();
+        CHECK(source->width() > 1000);   // it grows with the window
+        CHECK(source->width() > right->width());
+        pane(w, "pane_breakpoints")->hide();
+        const int before = source->height();
+        auto* entry = view_entry(w, "Disassembly");
+        REQUIRE(entry);
+        CHECK(entry->isChecked());
+        entry->trigger();
+        settle();
+        CHECK_FALSE(code->isVisible());
+        CHECK(source->height() > before);   // it gets the space
+        CHECK(w.close());
+    }
+    {
+        debugger_window w(in_process, {});
+        w.show();
+        settle();
+        CHECK_FALSE(pane(w, "pane_disassembly")->isVisible());
+        CHECK(pane(w, "pane_source")->isVisible());
+        auto* reset = view_entry(w, "Reset Layout");
+        REQUIRE(reset);
+        reset->trigger();
+        settle();
+        CHECK(pane(w, "pane_disassembly")->isVisible());
+        CHECK(pane(w, "pane_breakpoints")->isVisible());
+        for (auto* d : w.findChildren<QDockWidget*>()) d->hide();
+        settle();
+        reset->trigger();
+        settle();
+        for (const auto* d : w.findChildren<QDockWidget*>()) CHECK(d->isVisibleTo(&w));
+        CHECK(pane(w, "pane_source")->width() > pane(w, "pane_registers")->width());
+    }
+    forget();
+}
+
+TEST_CASE("where there is no source, the debugger offers the disassembly", "[debugger_window]") {
+    ensure_app();
+    QSettings().remove(QStringLiteral("debugger/panes"));
+    debugger_window w({}, {});
+    w.show();
+    auto* panel  = w.findChild<debugger_panel*>();
+    auto* source = w.findChild<source_panel*>();
+    auto* code   = w.findChild<QDockWidget*>(QStringLiteral("pane_disassembly"));
+    REQUIRE((panel && source && code));
+    QPushButton* show = nullptr;
+    for (auto* b : source->findChildren<QPushButton*>()) {
+        if (b->text() == "Show Disassembly") show = b;
+    }
+    REQUIRE(show);
+    CHECK_FALSE(show->isVisible());
+
+    QList<quint64> set;
+    QObject::connect(panel, &debugger_panel::breakpoint_add_requested, [&set](quint64 address) { set << address; });
+    code->hide();
+    REQUIRE(panel->load_symbols(QStringLiteral(OPENTM_SOURCE_DIR "/tests/data/variables-O0.elf")));
+    panel->on_threads_ready(0x1000500, {thread(0x1, 6)});
+
+    // in simple(), at a line of variables.cpp
+    panel->on_thread_stopped(0x1, 0x106b0, 0);
+    CHECK_FALSE(show->isVisible());
+    CHECK(source->view()->current_line() == 81);
+    auto* toggle = button(w, "Toggle Breakpoint");
+    REQUIRE(toggle);
+    REQUIRE(toggle->isEnabled());
+    toggle->click();   // means the line, as there is no selected instruction to be seen
+    REQUIRE(set.size() == 1);
+    CHECK(set.takeFirst() == 0x106ac);
+
+    // outside of the program
+    panel->on_thread_stopped(0x1, 0x500500, 0);
+    CHECK(show->isVisible());
+    CHECK(says(w, "There is no source for 0x"));
+    CHECK_FALSE(code->isVisible());   // not by itself
+    CHECK(source->view()->current_line() == 0);
+    show->click();
+    CHECK(code->isVisible());
+    panel->on_memory_ready(0x500400, QByteArray(0x200, '\0'));
+    CHECK(wait_for([&] { return code->widget()->isVisible() && !code->widget()->visibleRegion().isEmpty(); }));
+    toggle->click();   // now it means the instruction
+    REQUIRE(set.size() == 1);
+    CHECK(set.takeFirst() == 0x500500);
+
+    panel->on_thread_stopped(0x1, 0x106b0, 0);
+    CHECK_FALSE(show->isVisible());
+}
 
 TEST_CASE("a program from the command line is loaded once the console is ready", "[debugger_window]") {
     ensure_app();

@@ -103,8 +103,8 @@ QString menu_text(const target_record& r) {
     return text.replace(QLatin1Char('&'), QLatin1String("&&"));
 }
 
-window_layout layout_in_settings(int version = 5) {
-    return {QStringLiteral("debugger/geometry"), QStringLiteral("debugger/panes"), version};
+window_layout layout_in_settings() {
+    return {QStringLiteral("debugger/geometry"), QStringLiteral("debugger/panes"), 6};
 }
 
 } // namespace
@@ -304,54 +304,62 @@ void debugger_window::build_panes() {
 
     addToolBarBreak();
     addToolBar(panel_->run_toolbar());
-    auto* code = panel_->code_widget();
-    code->setMinimumSize(420, 120);
-    // the panes at the right keep the full height
-    setCorner(Qt::TopRightCorner, Qt::RightDockWidgetArea);
-    setCentralWidget(code);
+    // Every pane can be hidden, so none is in the middle. Without anything there the lower panes would grow with the window.
+    auto* middle = new QWidget(this);
+    middle->setFixedWidth(0);
+    setCentralWidget(middle);
 
     for (const auto& pane : panel_->panes()) {
         auto* dock = new QDockWidget(pane.title, this);
         dock->setObjectName(pane.id);
         dock->setWidget(pane.body);
         dock->setAllowedAreas(Qt::AllDockWidgetAreas);
-        addDockWidget(pane.area, dock);
         docks_.insert(pane.id, dock);
+    }
+    if (auto* dock = docks_.value(QStringLiteral("pane_disassembly"))) {
+        connect(dock, &QDockWidget::visibilityChanged, panel_, [this](bool visible) { if (visible) panel_->on_disassembly_shown(); });
+        connect(panel_, &debugger_panel::disassembly_requested, dock, [dock] {
+            dock->show();
+            dock->raise();
+        });
     }
     reset_layout();
     restore_layout();
 }
 
 QStringList debugger_window::pane_order() {
-    return {QStringLiteral("pane_source"),    QStringLiteral("pane_registers"), QStringLiteral("pane_memory"),
+    return {QStringLiteral("pane_source"),    QStringLiteral("pane_disassembly"), QStringLiteral("pane_registers"), QStringLiteral("pane_memory"),
             QStringLiteral("pane_callstack"), QStringLiteral("pane_tty"), QStringLiteral("pane_threads"),
             QStringLiteral("pane_modules"),   QStringLiteral("pane_process"),
             QStringLiteral("pane_breakpoints"), QStringLiteral("pane_log")};
 }
 
 void debugger_window::reset_layout() {
-    auto at = [this](const QString& id) { return docks_.value(id); };
-    if (auto* d = at(QStringLiteral("pane_source"))) {
+    for (auto* d : std::as_const(docks_)) {
+        removeDockWidget(d);
         d->setFloating(false);
-        d->show();
-        addDockWidget(Qt::TopDockWidgetArea, d);
-        resizeDocks({d}, {360}, Qt::Vertical);
     }
-    for (const auto& id : {QStringLiteral("pane_registers"), QStringLiteral("pane_memory")}) {
-        if (auto* d = at(id)) { d->setFloating(false); d->show(); addDockWidget(Qt::RightDockWidgetArea, d); }
-    }
-    const QStringList bottom{QStringLiteral("pane_callstack"), QStringLiteral("pane_tty"), QStringLiteral("pane_threads"), QStringLiteral("pane_modules"), QStringLiteral("pane_process"), QStringLiteral("pane_log")};
-    QDockWidget* previous = nullptr;
-    for (const auto& id : bottom) {
-        auto* d = at(id);
-        if (!d) continue;
-        d->setFloating(false);
-        d->show();
-        addDockWidget(Qt::BottomDockWidgetArea, d);
-        if (previous) tabifyDockWidget(previous, d);
-        previous = d;
-    }
-    if (auto* first = at(QStringLiteral("pane_callstack"))) first->raise();
+    const auto at = [this](const char* id) { return docks_.value(QLatin1String(id)); };
+    // The upper ones are all in one area: with two of them, a larger window would give the space to the registers.
+    auto* source    = at("pane_source");
+    auto* code      = at("pane_disassembly");
+    auto* registers = at("pane_registers");
+    auto* memory    = at("pane_memory");
+    addDockWidget(Qt::LeftDockWidgetArea, source);
+    splitDockWidget(source, registers, Qt::Horizontal);
+    splitDockWidget(source, code, Qt::Vertical);
+    splitDockWidget(registers, memory, Qt::Vertical);
+
+    auto* breakpoints = at("pane_breakpoints");
+    auto* stack       = at("pane_callstack");
+    addDockWidget(Qt::BottomDockWidgetArea, breakpoints);
+    splitDockWidget(breakpoints, stack, Qt::Horizontal);
+    for (const char* id : {"pane_tty", "pane_threads", "pane_modules", "pane_process", "pane_log"}) tabifyDockWidget(stack, at(id));
+
+    for (auto* d : std::as_const(docks_)) d->show();
+    stack->raise();
+    resizeDocks({source, code, stack}, {360, 200, 200}, Qt::Vertical);
+    resizeDocks({source, registers}, {780, 420}, Qt::Horizontal);
 }
 
 void debugger_window::save_layout() {
@@ -359,16 +367,8 @@ void debugger_window::save_layout() {
 }
 
 void debugger_window::restore_layout() {
-    if (layout_in_settings().restore(*this)) return;
-    // from before the TTY pane: keep that layout and put the pane beside the call stack
-    if (!layout_in_settings(4).restore(*this)) return;
-    auto* tty   = docks_.value(QStringLiteral("pane_tty"));
-    auto* stack = docks_.value(QStringLiteral("pane_callstack"));
-    if (!tty || !stack) return;
-    tty->setFloating(false);
-    tabifyDockWidget(stack, tty);
-    tty->show();
-    stack->raise();
+    // from before version 6 the disassembly was the middle of the window, which does not fit any more: then only the size is taken
+    layout_in_settings().restore(*this);
 }
 
 void debugger_window::append_log(const QString& line) {

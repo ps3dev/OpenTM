@@ -63,6 +63,10 @@ public:
     // where the program stands, which may be in no file at all
     void set_current(const QString& file, int line);
     void set_marks(const QSet<int>& code_lines, const QSet<int>& breakpoint_lines);
+    // Says why the place that was asked for is not here, with a button for the disassembly. The next show_line takes it away.
+    void say_no_source(const QString& why);
+    // as F9 in the text does; false if no file is open
+    bool toggle_breakpoint_at_cursor();
 
     QString      file() const { return file_; }
     source_view* view() const { return view_; }
@@ -70,6 +74,7 @@ public:
 signals:
     void file_shown(const QString& file);
     void breakpoint_toggled(const QString& file, int line);
+    void disassembly_requested();
 
 private:
     bool    open(const QString& file);
@@ -81,6 +86,8 @@ private:
     QComboBox*   files_ = nullptr;
     QLabel*      note_  = nullptr;
     QPushButton* find_  = nullptr;
+    QWidget*     no_source_ = nullptr;   // the row with why_ and the button
+    QLabel*      why_   = nullptr;
     source_view* view_  = nullptr;
 
     QString   elf_dir_;

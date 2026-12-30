@@ -1,5 +1,11 @@
 #include "fake_dex.h"
 
+#ifdef __linux__
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+#endif
+
 #include <tm_launch/launch.h>
 #include <tm_launch/single_instance.h>
 #include <tm_server/rpc_server.h>
@@ -527,6 +533,27 @@ TEST_CASE("opentm_cli --stdio ends when the connection does not come back", "[cl
     p.kill();
     p.waitForFinished(2000);
 }
+
+#ifdef Q_OS_LINUX
+TEST_CASE("a console that goes silent is noticed", "[cli]") {   // the waiting itself is up to the system
+    ensure_app();
+    fake_dex console;
+    opentm::tm_core::tcp_connection conn;
+    conn.set_single_socket(true);
+    conn.connect_to_target(QHostAddress::LocalHost, console.port);
+    REQUIRE(wait_for([&] { return conn.current_state() == opentm::tm_core::tcp_connection::state::awaiting_greeting; }, 3000));
+    const auto value = [&](int level, int option) {
+        int out = -1;
+        socklen_t size = sizeof out;
+        ::getsockopt(static_cast<int>(conn.findChildren<QTcpSocket*>().front()->socketDescriptor()), level, option, &out, &size);
+        return out;
+    };
+    CHECK(value(SOL_SOCKET, SO_KEEPALIVE) == 1);
+    CHECK(value(IPPROTO_TCP, TCP_KEEPIDLE) == 4);
+    CHECK(value(IPPROTO_TCP, TCP_KEEPINTVL) == 2);
+    CHECK(value(IPPROTO_TCP, TCP_USER_TIMEOUT) == 10000);
+}
+#endif
 
 TEST_CASE("a session says when it gives up reconnecting", "[cli]") {
     ensure_app();

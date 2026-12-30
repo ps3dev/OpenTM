@@ -219,6 +219,7 @@ struct maker {
     }
 
     text scalar_text(const debug_type& t, const place& p, bool hex) const {
+        if (t.size == 0 && t.kind == type_kind::unknown) return {state::not_available, {}};
         if (t.size == 0 || t.size > 8) return {t.size == 0 ? state::known : state::not_available, {}};
         const auto found = read(p, 0, t.size);
         if (found.what != state::known) return {found.what, {}};

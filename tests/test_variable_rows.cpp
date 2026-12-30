@@ -1,10 +1,13 @@
 #include "recorded_stop.h"
 
+#include <tm_core/elf_symbols.h>
 #include <tm_core/variable_rows.h>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <map>
+#include <set>
 #include <string>
 
 using namespace opentm::tm_core;
@@ -144,4 +147,47 @@ TEST_CASE("variable rows: values that are not there", "[variable_rows]") {
     without.at.frame.pc = 0x500;
     without.make();
     CHECK(without.rows.empty());
+}
+
+TEST_CASE("variable rows: captured variables, and types that are somewhere else", "[variable_rows]") {
+    // all memory is zero but for the pointer to what the lambda captured, and that is this and q
+    const auto rows_in = [](const std::string& program, const std::string& a_variable, const std::set<std::string>& opened) {
+        const auto path = OPENTM_SOURCE_DIR "/tests/data/" + program + ".elf";
+        debug_info   info;
+        symbol_table symbols;
+        REQUIRE(info.load(path));
+        REQUIRE(symbols.load(path));
+        frame_state frame;
+        frame.cfa = 0xd0001000;
+        variable_query query;
+        query.opened = opened;
+        query.memory = [](std::uint64_t address, std::span<std::byte> bytes) {
+            const std::map<std::uint64_t, std::uint8_t> memory{{0xd0001034, 0xd0}, {0xd0001036, 0x20}, {0xd0002004, 0xd0}, {0xd0002006, 0x30}, {0xd000200b, 7}, {0xd0003003, 5}};
+            for (std::size_t i = 0; i < bytes.size(); ++i) {
+                const auto it = memory.find(address + i);
+                bytes[i] = static_cast<std::byte>(it == memory.end() ? 0 : it->second);
+            }
+            return true;
+        };
+        for (const auto& f : symbols.functions()) {
+            frame.pc = f.address + f.size / 2;
+            auto rows = variable_rows(info, frame, query);
+            if (std::any_of(rows.begin(), rows.end(), [&](const auto& r) { return r.name == a_variable; })) return rows;
+        }
+        return std::vector<variable_row>{};
+    };
+    const auto closed = rows_in("names", "inside", {});
+    CHECK(values(closed) == strings{"z=0", "q=7", "this=0xd0003000", "inside=0"});
+    REQUIRE(closed.size() == 4);
+    CHECK(closed[2].can_open);
+    const auto open = rows_in("names", "inside", {closed[2].key});
+    REQUIRE(open.size() == 4);
+    CHECK(values(open[2].children) == strings{"m=5"});
+
+    const auto unknown = rows_in("names-signatures", "to_tail", {});
+    const auto c = rows_of::in(unknown, "c");
+    CHECK(c.what == variable_row::state::not_available);
+    CHECK(c.type == "?");
+    CHECK_FALSE(c.can_open);
+    CHECK(rows_of::in(unknown, "to_tail").value == "0x0");
 }

@@ -10,7 +10,9 @@ add_executable(tm_core_tests
     test_ppc_stack.cpp
     test_elf_symbols.cpp
     test_dwarf_line.cpp
+    recorded_stop.h
     test_debug_info.cpp
+    test_variable_rows.cpp
     test_source_lookup.cpp
     test_line_step.cpp
     test_tsmp_codec.cpp
@@ -80,6 +82,7 @@ opentm_use_build_info(tm_test_server)
 
 # the debugger window, without a display and without a console
 add_executable(tm_dbg_tests
+    recorded_stop.h
     test_debugger_window.cpp
     test_one_debugger.cpp
     test_already_running.cpp
@@ -98,6 +101,8 @@ add_executable(tm_dbg_tests
     ${CMAKE_SOURCE_DIR}/src/tm_dbg/debugger_panel.h
     ${CMAKE_SOURCE_DIR}/src/tm_dbg/source_panel.cpp
     ${CMAKE_SOURCE_DIR}/src/tm_dbg/source_panel.h
+    ${CMAKE_SOURCE_DIR}/src/tm_dbg/variables_panel.cpp
+    ${CMAKE_SOURCE_DIR}/src/tm_dbg/variables_panel.h
     ${CMAKE_SOURCE_DIR}/src/tm_dbg/target_address_dialog.cpp
     ${CMAKE_SOURCE_DIR}/src/tm_dbg/target_address_dialog.h
 )

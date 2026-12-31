@@ -1,4 +1,5 @@
 #include "qt_app.h"
+#include "recorded_stop.h"
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -7,6 +8,7 @@
 #include <tm_dbg/debugger_window.h>
 #include <tm_dbg/source_panel.h>
 #include <tm_dbg/target_address_dialog.h>
+#include <tm_dbg/variables_panel.h>
 #include <tm_session/app_settings.h>
 #include <tm_session/stored_targets.h>
 #include <tm_session/session_api.h>
@@ -41,6 +43,8 @@
 #include <QTreeWidget>
 
 #include <functional>
+#include <memory>
+#include <optional>
 
 using namespace opentm::tm_ui;
 using opentm::tm_core::dbgp::ppu_thread_info;
@@ -722,9 +726,10 @@ TEST_CASE("every pane of the debugger can be hidden, the disassembly as well", "
         settle();
         const auto* source = pane(w, "pane_source");
         const auto* code   = pane(w, "pane_disassembly");
-        CHECK(code->isVisible());
-        CHECK(code->geometry().top() > source->geometry().bottom());
-        const auto* right = pane(w, "pane_registers");
+        const auto* right  = pane(w, "pane_variables");
+        CHECK(right->isVisible());
+        CHECK_FALSE(code->isVisible());   // these two are only there when they are asked for
+        CHECK_FALSE(pane(w, "pane_registers")->isVisible());
         CHECK(source->width() > right->width());
         w.resize(1800, 1000);
         settle();
@@ -734,31 +739,39 @@ TEST_CASE("every pane of the debugger can be hidden, the disassembly as well", "
         const int before = source->height();
         auto* entry = view_entry(w, "Disassembly");
         REQUIRE(entry);
-        CHECK(entry->isChecked());
+        CHECK_FALSE(entry->isChecked());
         entry->trigger();
         settle();
-        CHECK_FALSE(code->isVisible());
-        CHECK(source->height() > before);   // it gets the space
+        CHECK(code->isVisible());
+        CHECK(code->height() > 100);
+        CHECK(code->geometry().top() > source->geometry().bottom());
+        CHECK(source->height() < before);
+        view_entry(w, "Registers")->trigger();
+        settle();
+        CHECK_FALSE(pane(w, "pane_registers")->visibleRegion().isEmpty());   // in front of the variables
+        view_entry(w, "Memory")->trigger();
         CHECK(w.close());
     }
     {
         debugger_window w(in_process, {});
         w.show();
         settle();
-        CHECK_FALSE(pane(w, "pane_disassembly")->isVisible());
+        CHECK(pane(w, "pane_disassembly")->isVisible());
+        CHECK_FALSE(pane(w, "pane_memory")->isVisible());
         CHECK(pane(w, "pane_source")->isVisible());
         auto* reset = view_entry(w, "Reset Layout");
         REQUIRE(reset);
         reset->trigger();
         settle();
-        CHECK(pane(w, "pane_disassembly")->isVisible());
+        CHECK_FALSE(pane(w, "pane_disassembly")->isVisible());
+        CHECK(pane(w, "pane_memory")->isVisible());
         CHECK(pane(w, "pane_breakpoints")->isVisible());
         for (auto* d : w.findChildren<QDockWidget*>()) d->hide();
         settle();
         reset->trigger();
         settle();
-        for (const auto* d : w.findChildren<QDockWidget*>()) CHECK(d->isVisibleTo(&w));
-        CHECK(pane(w, "pane_source")->width() > pane(w, "pane_registers")->width());
+        for (const auto* d : w.findChildren<QDockWidget*>()) CHECK(d->isVisibleTo(&w) == (d->objectName() != "pane_disassembly" && d->objectName() != "pane_registers"));
+        CHECK(pane(w, "pane_source")->width() > pane(w, "pane_variables")->width());
 
         // floating ones are docked again, whichever they are
         const auto panes = w.findChildren<QDockWidget*>();
@@ -770,7 +783,7 @@ TEST_CASE("every pane of the debugger can be hidden, the disassembly as well", "
             for (auto* d : panes) {
                 INFO(d->objectName().toStdString());
                 CHECK_FALSE(d->isFloating());
-                const bool is_upper = QStringList{"pane_source", "pane_disassembly", "pane_registers", "pane_memory"}.contains(d->objectName());
+                const bool is_upper = QStringList{"pane_source", "pane_disassembly", "pane_variables", "pane_registers", "pane_memory"}.contains(d->objectName());
                 CHECK(w.dockWidgetArea(d) == (is_upper ? Qt::LeftDockWidgetArea : Qt::BottomDockWidgetArea));
                 CHECK(d->isVisibleTo(&w) == shown.value(d->objectName()));
             }
@@ -867,6 +880,257 @@ TEST_CASE("where there is no source, the debugger offers the disassembly", "[deb
     CHECK(wait_for([&] { return !toggle->isEnabled(); }));
     text->raise();
     CHECK(wait_for([&] { return toggle->isEnabled(); }));
+}
+
+namespace {
+
+// the console, as far as the variables need it: one recorded place in the program
+struct stopped_program {
+    debugger_window      w{{}, {}};
+    debugger_panel*      panel = w.findChild<debugger_panel*>();
+    variables_panel*     variables = w.findChild<variables_panel*>();
+    std::optional<recorded_stop> at;
+    QList<std::pair<quint64, quint32>> asked;
+    QList<std::pair<quint64, quint32>> waiting;
+
+    stopped_program() {
+        w.show();
+        REQUIRE((panel && variables));
+        QObject::connect(variables, &variables_panel::memory_requested, [this](quint64 address, quint32 length) { asked << std::pair(address, length); });
+        QObject::connect(panel, &debugger_panel::memory_requested, [this](quint64 address, quint32 length) { waiting << std::pair(address, length); });
+        REQUIRE(panel->load_symbols(QStringLiteral(OPENTM_SOURCE_DIR "/tests/data/variables-O0.elf")));
+        QCoreApplication::processEvents();
+    }
+
+    void stop(const char* place, quint64 thread = 0x1) {
+        at.emplace(std::string(OPENTM_SOURCE_DIR "/tests/data/variables-") + place + ".stop");
+        panel->on_thread_stopped(thread, at->frame.pc, 0);
+        send_registers(thread);
+    }
+    void send_registers(quint64 thread = 0x1) {
+        opentm::tm_core::dbgp::ppu_registers r;
+        r.thread_id = thread;
+        r.gpr_mask = r.fpr_mask = 0xffffffffu;
+        r.spr_mask = 0xffff;
+        r.pc = at->frame.pc;
+        for (const auto& [number, value] : at->registers) (number < 32 ? r.gpr[number] : r.fpr[number - 32]) = value;
+        panel->on_registers_ready(thread, r);
+    }
+    // like the console: what comes after a gap is not there
+    void answer(std::pair<quint64, quint32> q) {
+        QByteArray out;
+        for (quint32 i = 0; i < q.second; ++i) {
+            // the recording has only a part of each page
+            const auto b = at->read(q.first + i, 1);
+            if (i % 0x100 == 0 && !has_page(q.first + i)) break;
+            out.append(static_cast<char>(b.value_or(0)));
+        }
+        if (out.isEmpty()) panel->on_memory_read_failed(q.first, 0x80010005);
+        else               panel->on_memory_ready(q.first, out);
+    }
+    bool has_page(quint64 page) const {
+        const auto it = at->memory.lower_bound(page);
+        return it != at->memory.end() && it->first < page + 0x100;
+    }
+    void answer_all() {
+        for (int i = 0; i < 100 && !waiting.isEmpty(); ++i) answer(waiting.takeFirst());
+        REQUIRE(waiting.isEmpty());
+    }
+    void set(quint64 address, std::uint32_t value) {
+        for (unsigned i = 0; i < 4; ++i) at->memory[address + i] = static_cast<std::uint8_t>(value >> (8 * (3 - i)));
+    }
+
+    QTreeWidgetItem* row(const QString& name, QTreeWidgetItem* in = nullptr) const {
+        auto* parent = in ? in : variables->view()->invisibleRootItem();
+        for (int i = parent->childCount() - 1; i >= 0; --i) {
+            if (parent->child(i)->text(0) == name) return parent->child(i);
+        }
+        return nullptr;
+    }
+    QString value(const QString& name, QTreeWidgetItem* in = nullptr) const {
+        const auto* item = row(name, in);
+        return item ? item->text(1) : QStringLiteral("(no row)");
+    }
+    static bool is_marked(const QTreeWidgetItem* item) { return item->data(1, Qt::BackgroundRole).isValid(); }
+};
+
+} // namespace
+
+TEST_CASE("the variables of the function are shown where the program stops", "[debugger_window][variables]") {
+    ensure_app();
+    QSettings().remove(QStringLiteral("debugger/panes"));
+    stopped_program p;
+    CHECK(p.variables->note().contains("when the program stops"));
+    p.stop("O0-simple");
+    CHECK(p.value("i") == "(no row)");   // not before the memory is there
+    p.answer_all();
+    CHECK(p.variables->note().isEmpty());
+    CHECK(p.variables->view()->topLevelItem(0)->text(0) == "number");
+    CHECK(p.value("i") == "2");
+    CHECK(p.value("number") == "1004");
+    CHECK(p.value("paint") == "blue");
+    CHECK(p.value("here") == "{x = 4, y = -4, weight = 1.5}");
+    CHECK(p.row("here")->text(2) == "point");
+
+    // the registers are read a second time for the same stop
+    p.asked.clear();
+    p.send_registers();
+    CHECK(p.asked.isEmpty());
+
+    // opened, it stays open, and what is different after a step is marked
+    p.row("here")->setExpanded(true);
+    p.answer_all();
+    auto* here = p.row("here");
+    CHECK(p.value("y", here) == "-4");
+    CHECK_FALSE(p.is_marked(p.row("y", here)));
+    const auto all = p.variables->view()->topLevelItemCount();
+
+    const auto layout = [&] {
+        opentm::tm_core::debug_info info;
+        REQUIRE(info.load(OPENTM_SOURCE_DIR "/tests/data/variables-O0.elf"));
+        for (const auto& v : info.variables_at(p.at->frame.pc)) {
+            if (v.name == "here") return info.locate(v, p.at->frame).parts.at(0).number;
+        }
+        return std::uint64_t{0};
+    }();
+    REQUIRE(layout != 0);
+    p.panel->on_running_changed(true);
+    p.panel->on_running_changed(false);
+    p.panel->on_thread_stopped(0x1, p.at->frame.pc, 0);
+    p.set(layout + 4, 77);
+    p.send_registers();
+    p.answer_all();
+    CHECK(p.row("here") == here);   // the same item, so the view does not jump
+    CHECK(here->isExpanded());
+    CHECK(p.value("y", here) == "77");
+    CHECK(p.is_marked(p.row("y", here)));
+    CHECK_FALSE(p.is_marked(p.row("x", here)));
+    CHECK_FALSE(p.is_marked(p.row("i")));
+    CHECK(p.variables->view()->topLevelItemCount() == all);
+
+    // in another function
+    p.stop("O0-area");
+    p.answer_all();
+    CHECK(p.value("i") == "(no row)");
+    CHECK(p.value("result") == "42");
+    auto* self = p.row("this");
+    REQUIRE(self);
+    CHECK_FALSE(self->isExpanded());
+    CHECK(self->childIndicatorPolicy() == QTreeWidgetItem::ShowIndicator);
+    self->setExpanded(true);
+    p.answer_all();
+    CHECK(p.value("width_", self) == "6");
+    CHECK(p.value("corner_", self) == "{x = 1, y = 2, weight = 0.5}");
+
+    // without -g
+    p.panel->on_thread_stopped(0x1, 0x500500, 0);
+    p.at->frame.pc = 0x500500;
+    p.send_registers();
+    CHECK(p.variables->view()->topLevelItemCount() == 0);
+    CHECK(p.variables->note().contains("without -g"));
+}
+
+TEST_CASE("only what has changed is marked", "[debugger_window][variables]") {
+    ensure_app();
+    QSettings().remove(QStringLiteral("debugger/panes"));
+    stopped_program p;
+    p.stop("O0-simple");
+    p.answer_all();
+    const auto address_of = [&p](const char* name) {
+        opentm::tm_core::debug_info info;
+        REQUIRE(info.load(OPENTM_SOURCE_DIR "/tests/data/variables-O0.elf"));
+        for (const auto& v : info.variables_at(p.at->frame.pc)) {
+            if (v.name == name) return info.locate(v, p.at->frame).parts.at(0).number;
+        }
+        return std::uint64_t{0};
+    };
+    const auto i = address_of("i"), here = address_of("here");
+    REQUIRE((i != 0 && here != 0));
+    // the program runs on, and a thread stops at the same place with other values
+    const auto stop_with = [&](quint64 thread, std::uint32_t value) {
+        p.panel->on_running_changed(true);
+        p.panel->on_running_changed(false);
+        p.panel->on_thread_stopped(thread, p.at->frame.pc, 0);
+        p.set(i, value);
+        p.set(here + 4, value);
+        p.send_registers(thread);
+        p.answer_all();
+        REQUIRE(p.value("i") == QString::number(value));
+    };
+    stop_with(0x1, 3);
+    CHECK(p.is_marked(p.row("i")));
+    stop_with(0x2, 4);   // this is not a change
+    CHECK_FALSE(p.is_marked(p.row("i")));
+    CHECK_FALSE(p.is_marked(p.row("here")));
+    stop_with(0x2, 5);
+    CHECK(p.is_marked(p.row("i")));
+    stop_with(0x1, 6);
+    CHECK_FALSE(p.is_marked(p.row("i")));
+
+    // another form takes the mark from that row and what is in it only
+    p.row("here")->setExpanded(true);
+    p.answer_all();
+    stop_with(0x1, 7);
+    REQUIRE(p.is_marked(p.row("y", p.row("here"))));
+    const std::unique_ptr<QMenu> menu(p.variables->menu_for(p.row("here")));
+    for (auto* a : menu->actions()) {
+        if (a->text() == "Hexadecimal") a->trigger();
+    }
+    CHECK(p.value("y", p.row("here")) == "0x7");
+    CHECK_FALSE(p.is_marked(p.row("here")));
+    CHECK_FALSE(p.is_marked(p.row("y", p.row("here"))));
+    CHECK(p.is_marked(p.row("i")));
+    stop_with(0x1, 8);
+    CHECK(p.is_marked(p.row("y", p.row("here"))));
+    CHECK_FALSE(p.is_marked(p.row("x", p.row("here"))));
+}
+
+TEST_CASE("an answer that comes too late is not taken for a new value", "[debugger_window][variables]") {
+    ensure_app();
+    QSettings().remove(QStringLiteral("debugger/panes"));
+    stopped_program p;
+    p.stop("O0-simple");
+    const auto old = std::exchange(p.waiting, {});
+    p.panel->on_thread_stopped(0x1, p.at->frame.pc, 0);
+    p.send_registers();
+    const auto fresh = std::exchange(p.waiting, {});
+    // the first answers are for the stop before, and nothing may be shown with them
+    for (const auto& q : old) p.answer(q);
+    CHECK(p.value("i") == "(no row)");
+    for (const auto& q : fresh) p.answer(q);
+    p.answer_all();
+    CHECK(p.value("i") == "2");
+}
+
+TEST_CASE("nothing is read for variables that nobody can see", "[debugger_window][variables]") {
+    ensure_app();
+    QSettings().remove(QStringLiteral("debugger/panes"));
+    stopped_program p;
+    auto* dock = p.w.findChild<QDockWidget*>(QStringLiteral("pane_variables"));
+    dock->hide();
+    p.stop("O0-simple");
+    CHECK(p.asked.isEmpty());
+    dock->show();
+    CHECK(wait_for([&] { return !p.asked.isEmpty(); }));
+    p.answer_all();
+    CHECK(p.value("i") == "2");
+
+    // memory that cannot be read
+    p.at->memory.clear();
+    p.panel->on_thread_stopped(0x1, p.at->frame.pc, 0);
+    p.send_registers();
+    p.answer_all();
+    CHECK(p.value("i") == "not readable");
+
+    // a number in another form
+    p.stop("O0-simple");
+    p.answer_all();
+    const std::unique_ptr<QMenu> menu(p.variables->menu_for(p.row("number")));
+    for (auto* a : menu->actions()) {
+        if (a->text() == "Hexadecimal") a->trigger();
+    }
+    CHECK(p.value("number") == "0x3ec");
+    CHECK(p.value("i") == "2");
 }
 
 TEST_CASE("a program from the command line is loaded once the console is ready", "[debugger_window]") {

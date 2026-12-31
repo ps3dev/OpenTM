@@ -4,6 +4,7 @@
 
 #include <tm_server/rpc_server.h>
 #include <tm_session/debug_controller.h>
+#include <tm_session/remote_session.h>
 #include <tm_session/target_record_codec.h>
 
 #include <QCoreApplication>
@@ -14,6 +15,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <utility>
 
 using namespace opentm;
@@ -253,4 +255,40 @@ TEST_CASE("a folder is served only while the client is connected", "[rpc_server]
             CHECK(wait_for([&] { return dir() == "/tmp/edited"; }, 2000));
         }
     }
+}
+
+TEST_CASE("all registers reach the client", "[rpc_server]") {
+    ensure_app();
+    client c;
+    REQUIRE(c.call("target.open", {{"id", "a"}, {"host", "127.0.0.9"}, {"port", 1000}, {"type", "PS3_DBG_DEX"}}).value("ok").toBool());
+    const auto sessions = c.server.findChildren<tm_ui::target_session*>();
+    REQUIRE(sessions.size() == 1);
+
+    target_record r;
+    r.id   = QStringLiteral("a");
+    r.host = QStringLiteral("127.0.0.9");
+    r.port = 1000;
+    r.type = tm_core::target_type::cfw_dex;
+    tm_ui::remote_session remote;
+    std::optional<tm_core::dbgp::ppu_registers> got;
+    QObject::connect(&remote, &tm_ui::session_api::debug_registers_ready, [&got](quint64, const tm_core::dbgp::ppu_registers& regs) { got = regs; });
+    REQUIRE(remote.attach_tcp(QStringLiteral("127.0.0.1"), c.socket.peerPort()));
+    remote.set_target(r);
+
+    tm_core::dbgp::ppu_registers sent;
+    sent.thread_id = 0x10200b3;
+    sent.pc        = 0x1079c;
+    sent.gpr_mask  = 0xfffffffe;
+    sent.fpr_mask  = 0x80000002;
+    sent.spr_mask  = tm_core::dbgp::spr_pc;
+    sent.gpr[31]   = 0xd0010ca0;
+    sent.fpr[1]    = 0x3ff4000000000000;   // 1.25
+    sent.fpr[31]   = 0xc008000000000000;
+    // the client knows the target a moment after it is connected
+    REQUIRE(wait_for([&] { emit sessions[0]->debug_registers_ready(sent.thread_id, sent); return got.has_value(); }, 3000));
+    CHECK(got->gpr == sent.gpr);
+    CHECK(got->fpr == sent.fpr);
+    CHECK(got->gpr_mask == sent.gpr_mask);
+    CHECK(got->fpr_mask == sent.fpr_mask);
+    CHECK(got->pc == sent.pc);
 }

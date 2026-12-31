@@ -136,7 +136,11 @@ private:
     void breakpoint_activated();
     void request_callstack();
     void show_variables();
-    void show_callstack(quint64 base, const QByteArray& stack);
+    void follow_callstack();
+    void take_stack(quint64 address, const QByteArray& bytes);
+    void show_callstack(const opentm::tm_core::stack_walk& walk);
+    void forget_stack();
+    quint64 end_of_stack() const;
     void stack_frame_activated();
     void go_to_memory();
     void show_memory(quint64 address, const QByteArray& data);
@@ -180,9 +184,13 @@ private:
 
     opentm::tm_core::dbgp::ppu_registers regs_{};
     quint32 last_read_status_ = 0;
-    QSet<quint64> stack_requests_;
+    QHash<quint64, QList<unsigned>> stack_requests_;   // by address, and for which stop each one was
+    QHash<quint64, QByteArray> stack_pages_;   // what is known of the stack at this stop
+    std::optional<quint64> stack_asked_;       // the walk goes on when this page is there
+    opentm::tm_core::stack_frame stack_at_;    // where the walk has started
+    quint64  stack_thread_ = 0;
+    unsigned stack_stop_   = 0;
     QSet<quint64> memory_requests_;
-    quint64 stack_top_ = 0;
     std::optional<opentm::tm_core::ppc_insn> pc_insn_;
     quint64 focus_address_ = 0;
     bool    scroll_when_shown_ = false;   // the disassembly changed while it was hidden

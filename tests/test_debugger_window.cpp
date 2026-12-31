@@ -42,6 +42,7 @@
 #include <QTimer>
 #include <QTreeWidget>
 
+#include <algorithm>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -1368,4 +1369,111 @@ TEST_CASE("the global variables of the source file are read when they are opened
     CHECK(p.value("counter", globals) == "1432778748");
     CHECK(p.is_marked(p.row("counter", globals)));
     CHECK_FALSE(p.is_marked(p.row("game::lives", globals)));
+}
+
+TEST_CASE("the call stack is read as far as the callers go", "[debugger_window][callstack]") {
+    ensure_app();
+    stopped_program p;
+    auto* stack = p.w.findChild<QDockWidget*>(QStringLiteral("pane_callstack"))->findChild<QTreeWidget*>();
+    REQUIRE(stack);
+    constexpr quint64 pc = 0x500500, from = 0xd0001000, sp = 0xd0002040, size = 0x20000;   // pc is in no function of the program
+    p.at.emplace(p.data + "O0-simple.stop");
+    p.at->frame.pc = pc;
+    const auto put = [&](quint64 address, quint64 value) {
+        p.set(address, static_cast<std::uint32_t>(value >> 32));
+        p.set(address + 4, static_cast<std::uint32_t>(value));
+    };
+    const auto frames = [&](int callers, quint64 (*size_of)(int)) {
+        p.at->memory.clear();
+        for (quint64 page = from; page < from + size; page += 0x100) p.at->memory[page] = 0;
+        auto at = sp;
+        for (int i = 0; i < callers; ++i) {
+            const auto caller = at + size_of(i);
+            put(at, caller);
+            put(caller + 16, 0x600000 + static_cast<quint64>(i) * 0x10);
+            at = caller;
+        }
+        put(at, 0);
+    };
+    const auto stop = [&](quint64 thread = 0x1) {
+        p.waiting.clear();
+        auto t = ::thread(thread, 6);
+        t.stack_addr = from;
+        t.stack_size = size;
+        p.panel->on_thread_stopped(thread, pc, 0);
+        p.panel->on_threads_ready(0, {t});
+        p.at->registers[1] = sp;
+        p.send_registers(thread);
+        p.waiting.erase(std::remove_if(p.waiting.begin(), p.waiting.end(), [&](const auto& q) { return q.first < from; }), p.waiting.end());   // the code
+    };
+    const auto address = [&](int i) { return stack->topLevelItem(i)->text(1); };
+
+    SECTION("many callers, and one with a large frame") {
+        frames(60, [](int i) -> quint64 { return i == 40 ? 0x9000 : 0x80; });
+        stop();
+        REQUIRE(p.waiting.size() == 1);
+        p.answer(p.waiting.takeFirst());
+        const auto at_once = stack->topLevelItemCount();   // these are there already
+        CHECK(at_once > 10);
+        CHECK(at_once < 40);
+        p.answer_all();
+        REQUIRE(stack->topLevelItemCount() == 61);
+        CHECK(address(0) == "0x0000000000500500");
+        CHECK(address(60) == "0x00000000006003b0");
+
+        // the registers are read a second time for the same stop
+        p.send_registers();
+        CHECK(std::none_of(p.waiting.begin(), p.waiting.end(), [&](const auto& q) { return q.first >= from; }));
+        CHECK(stack->topLevelItemCount() == 61);
+    }
+
+    SECTION("nothing more is read than there is") {
+        frames(3, [](int) -> quint64 { return 0x80; });
+        stop();
+        REQUIRE(p.waiting.size() == 1);
+        p.answer_all();
+        CHECK(stack->topLevelItemCount() == 4);
+        // the chain leaves the stack of the thread
+        put(sp + 0x180, from + size + 0x100);
+        stop();
+        REQUIRE(p.waiting.size() == 1);
+        p.answer(p.waiting.takeFirst());
+        CHECK(p.waiting.isEmpty());
+        CHECK(stack->topLevelItemCount() == 4);
+    }
+
+    SECTION("a part that cannot be read ends it") {
+        frames(60, [](int) -> quint64 { return 0x80; });
+        for (quint64 a = sp + 0xc00; a < from + size; ++a) p.at->memory.erase(a);
+        stop();
+        p.answer_all();
+        CHECK(stack->topLevelItemCount() > 20);
+        CHECK(stack->topLevelItemCount() < 30);
+    }
+
+    SECTION("a recursion without an end") {
+        frames(400, [](int) -> quint64 { return 0x70; });
+        stop();
+        p.answer_all();
+        REQUIRE(stack->topLevelItemCount() == 257);
+        CHECK(stack->topLevelItem(256)->text(2) == "(more callers)");
+        CHECK_FALSE(stack->topLevelItem(256)->flags().testFlag(Qt::ItemIsSelectable));
+    }
+
+    SECTION("answers for the stop before are not used") {
+        frames(60, [](int) -> quint64 { return 0x80; });
+        stop();
+        const auto old = p.waiting;
+        p.panel->on_running_changed(true);
+        p.panel->on_running_changed(false);
+        stop(0x2);
+        const auto fresh = p.waiting;
+        p.waiting.clear();
+        for (const auto& q : old) p.answer(q);
+        CHECK(stack->topLevelItemCount() == 0);
+        CHECK(p.waiting.isEmpty());
+        for (const auto& q : fresh) p.answer(q);
+        p.answer_all();
+        CHECK(stack->topLevelItemCount() == 61);
+    }
 }

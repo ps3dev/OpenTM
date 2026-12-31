@@ -229,10 +229,8 @@ TEST_CASE("the call stack does not show a caller from an earlier call", "[stack]
     m.run_to(0x2008);     // f did not save lr, and the place for it holds something old
     m.memory[0xd0001000 - 112 + 16] = 0x5014;
 
-    const std::uint64_t base = 0xd0000e00;
-    std::vector<std::byte> stack;
     m.memory[0xd0001000] = 0;
-    for (auto a = base; a < 0xd0001020; a += 8) put(stack, m.memory.contains(a) ? m.memory[a] : 0, 8);
+    const auto stack = [&m](std::uint64_t a) -> std::optional<std::uint64_t> { return m.memory.contains(a) ? m.memory[a] : 0; };
 
     const auto* f = m.symbols.find(m.r.pc);
     REQUIRE(f);
@@ -240,9 +238,9 @@ TEST_CASE("the call stack does not show a caller from an earlier call", "[stack]
     REQUIRE(layout);
     CHECK(layout->size == 64);
     CHECK(layout->lr_in_register);
-    CHECK(walk_stack(stack, base, m.r.pc, m.r.sp)[1].address == 0x5014);
+    CHECK(walk_stack(stack, m.r.pc, m.r.sp).frames.at(1).address == 0x5014);
 
-    auto frames = walk_stack(stack, base, m.r.pc, m.r.sp, layout->size, m.r.lr);
+    auto frames = walk_stack(stack, m.r.pc, m.r.sp, top_frame{layout->size, m.r.lr}).frames;
     REQUIRE(frames.size() == 3);
     CHECK(frames[1].address == 0x1010);
     CHECK(frames[1].frame == 0xd0001000 - 112);
@@ -251,7 +249,7 @@ TEST_CASE("the call stack does not show a caller from an earlier call", "[stack]
     // without a frame of its own the caller was missing altogether
     m.run_to(0x4000);
     f = m.symbols.find(m.r.pc);
-    frames = walk_stack(stack, base, m.r.pc, m.r.sp, frame_at(m.code, *f, m.r.pc)->size, m.r.lr);
+    frames = walk_stack(stack, m.r.pc, m.r.sp, top_frame{frame_at(m.code, *f, m.r.pc)->size, m.r.lr}).frames;
     REQUIRE(frames.size() == 3);
     CHECK(frames[1].address == 0x1014);
     CHECK(frames[2].address == 0x0ff0);

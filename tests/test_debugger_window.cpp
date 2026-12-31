@@ -1299,6 +1299,44 @@ TEST_CASE("the variables of a caller are shown when it is selected in the call s
     CHECK(p.value("value") == "optimized out, was 4 at function entry");
 }
 
+TEST_CASE("variables with the same name in two files are different ones", "[debugger_window][variables]") {
+    ensure_app();
+    stopped_program p("statics");
+    const auto stop = [&p](const char* place) {
+        p.stop(place);
+        p.answer_all();
+        REQUIRE(p.row("Globals"));
+        return p.row("Globals");
+    };
+    stop("first")->setExpanded(true);
+    p.answer_all();
+    auto* globals = p.row("Globals");
+    CHECK(globals->text(2) == "statics.cpp");
+    CHECK(p.value("count", globals) == "1");
+    CHECK(p.value("where", globals) == "{x = 10, y = 20}");
+    p.row("where", globals)->setExpanded(true);
+    p.answer_all();
+    const std::unique_ptr<QMenu> menu(p.variables->menu_for(p.row("count", globals)));
+    for (auto* a : menu->actions()) {
+        if (a->text() == "Hexadecimal") a->trigger();
+    }
+    CHECK(p.value("count", globals) == "0x1");
+
+    globals = stop("second");
+    CHECK(globals->text(2) == "statics.other.cpp");
+    CHECK(p.value("count", globals) == "200");
+    CHECK(p.value("where", globals) == "{x = 30, y = 40}");
+    CHECK_FALSE(p.row("where", globals)->isExpanded());
+    CHECK_FALSE(p.is_marked(p.row("count", globals)));
+    CHECK_FALSE(p.is_marked(p.row("where", globals)));
+
+    globals = stop("first");
+    CHECK(p.value("count", globals) == "0x1");
+    CHECK(p.row("where", globals)->isExpanded());
+    CHECK_FALSE(p.is_marked(p.row("count", globals)));
+    CHECK_FALSE(p.is_marked(p.row("where", globals)));
+}
+
 TEST_CASE("the global variables of the source file are read when they are opened", "[debugger_window][variables]") {
     ensure_app();
     stopped_program p("callers-Og");

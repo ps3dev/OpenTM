@@ -541,7 +541,8 @@ std::optional<variable_row> global_variables_row(const debug_info& info, std::ui
     nowhere.memory = maker::words_of(query);
     const maker make{info, nowhere, query};
     for (const auto& v : globals) {
-        make.add_value(row.children, row.key, v.name, v.type, make.place_of(info.locate(v, nowhere), info.type(v.type).size), false, 0);
+        // two files can have a variable of the same name each
+        make.add_value(row.children, row.key + std::to_string(v.entry), v.name, v.type, make.place_of(info.locate(v, nowhere), info.type(v.type).size), false, 0);
         row.children.back().line = v.line;
     }
     return row;

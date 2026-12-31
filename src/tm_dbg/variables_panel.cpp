@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <string_view>
 
 namespace opentm::tm_ui {
 
@@ -28,6 +29,8 @@ constexpr quint32 most_bytes = 0x1000;   // in one request
 
 enum column { col_name = 0, col_value, col_type };
 enum role { role_key = Qt::UserRole, role_number };
+
+bool is_global(const std::string& key) { return key.starts_with(opentm::tm_core::global_variables_key); }
 
 std::string key_of(const QTreeWidgetItem* item) { return item->data(col_name, role_key).toString().toStdString(); }
 
@@ -94,7 +97,10 @@ QMenu* variables_panel::menu_for(QTreeWidgetItem* item) {
         if (on) hexadecimal_.insert(key);
         else    hexadecimal_.erase(key);
         // another text is not another value, also for what is in it
-        std::erase_if(before_, [&key](const auto& v) { return v.first == key || v.first.starts_with(key + '/'); });
+        std::erase_if(before_, [&key](const auto& v) {
+            const auto row = std::string_view(v.first).substr(is_global(v.first) ? 0 : v.first.find(' ') + 1);   // see value_key()
+            return row == key || row.starts_with(key + '/');
+        });
         refresh();
     });
     const auto value = item->text(col_value);
@@ -119,12 +125,14 @@ void variables_panel::clear_rows() {
 void variables_panel::load_program(const QString& path) {
     clear_program();
     has_program_ = info_.load(path.toStdString());
+    calls_.load(path.toStdString());
     set_note(has_program_ ? tr("The variables are shown when the program stops.")
                           : tr("This program does not tell anything about its variables. Build it with -g, in PSL1GHT with 'make DEBUG=1'."));
 }
 
 void variables_panel::clear_program() {
-    info_ = {};
+    info_  = {};
+    calls_ = {};
     has_program_ = false;
     opened_.clear();
     hexadecimal_.clear();
@@ -166,13 +174,13 @@ void variables_panel::show_frame(const dbgp::ppu_registers& registers, std::opti
     // the registers of the last stop are gone when the program has run in between
     const bool other_thread = thread_ && *thread_ != registers.thread_id;
     thread_ = registers.thread_id;
-    if (other_thread) {
-        before_.clear();
-        now_.clear();
-    } else if (is_new_stop_ && !now_.empty()) {
-        before_ = std::exchange(now_, {});
+    if (is_new_stop_ && !now_.empty()) before_ = std::exchange(now_, {});
+    if (other_thread) {   // only the global variables are the same ones
+        std::erase_if(before_, [](const auto& v) { return !is_global(v.first); });
+        std::erase_if(now_, [](const auto& v) { return !is_global(v.first); });
     }
     is_new_stop_ = false;
+    level_ = scope_ = 0;
     registers_   = registers;
     frame_size_  = frame_size;
     ++stop_;
@@ -181,6 +189,19 @@ void variables_panel::show_frame(const dbgp::ppu_registers& registers, std::opti
     on_the_way_.clear();
     if (view_->topLevelItemCount() != 0 && view_->isEnabled() && !dim_->isActive()) dim_->start();
     refresh();
+}
+
+void variables_panel::select(std::size_t level, std::size_t scope, quint64 address) {
+    if (level == level_ && scope == scope_) return;
+    level_ = level;
+    scope_ = scope;
+    address_ = address;
+    refresh();
+}
+
+// A global variable is the same one in every function.
+std::string variables_panel::value_key(const std::string& key) const {
+    return is_global(key) ? key : frame_key_ + key;
 }
 
 void variables_panel::set_on_screen(bool on) {
@@ -216,43 +237,69 @@ void variables_panel::refresh() {
     if (!on_the_way_.isEmpty()) return;   // goes on when all of it is there
 
     const auto& r = *registers_;
-    if (!info_.has_function(r.pc)) {
+    const auto no_debug_info = [this] {
         is_stale_ = false;
         clear_rows();
         set_note(tr("This function was built without -g, so its variables are not known."));
-        return;
-    }
+    };
+    if (level_ == 0 && !info_.has_function(r.pc)) return no_debug_info();
     wanted_.clear();
     const auto memory = [this](std::uint64_t address, std::span<std::byte> bytes) { return read(address, bytes); };
 
-    opentm::tm_core::frame_state frame;
-    frame.pc = r.pc;
-    if (r.has_gpr(1)) {
-        const auto sp = r.gpr[1];
-        std::byte chain[8];
-        // the size is not known where the function makes room on the stack while it runs, but then the address is there
-        if (frame_size_) {
-            frame.cfa = sp + *frame_size_;
-        } else if (memory(sp, chain)) {
-            std::uint64_t caller = 0;
-            for (const auto b : chain) caller = (caller << 8) | std::to_integer<std::uint64_t>(b);
-            if (caller > sp) frame.cfa = caller;
-        }
-    }
-    frame.register_value = [&r](unsigned number) -> std::optional<std::uint64_t> {
+    opentm::tm_core::frame_state top;
+    top.pc = r.pc;
+    if (frame_size_ && r.has_gpr(1)) top.cfa = r.gpr[1] + *frame_size_;
+    top.register_value = [&r](unsigned number) -> std::optional<std::uint64_t> {
         if (number < dbgp::ppu_gpr_count) return r.has_gpr(number) ? std::optional(r.gpr[number]) : std::nullopt;
+        if (number == 65) return r.has_spr(dbgp::spr_lr) ? std::optional(r.lr) : std::nullopt;
         const auto f = number - 32;
         if (number >= 32 && f < dbgp::ppu_fpr_count && ((r.fpr_mask >> f) & 1u) != 0) return r.fpr[f];
         return std::nullopt;
     };
-    const auto rows = opentm::tm_core::variable_rows(info_, frame, {memory, opened_, hexadecimal_});
+    top.memory = [this](std::uint64_t address, unsigned size) -> std::optional<std::uint64_t> {
+        std::byte bytes[8];
+        const auto used = std::span(bytes).first(std::min<std::size_t>(size, 8));
+        if (!read(address, used)) return std::nullopt;
+        std::uint64_t v = 0;
+        for (const auto b : used) v = (v << 8) | std::to_integer<std::uint64_t>(b);
+        return v;
+    };
+    opentm::tm_core::call_chain chain(calls_, std::move(top));
+    const auto* frame = chain.at(level_);
+    if (frame && level_ != 0 && frame->pc + 1 != address_) frame = nullptr;   // not the one the call stack shows
+
+    std::vector<variable_row> rows;
+    std::string function;
+    bool is_described = false;
+    if (frame) {
+        const auto functions = info_.functions_at(frame->pc);
+        is_described = scope_ < functions.size();
+        if (is_described) {
+            function = functions[scope_].name;
+            rows     = opentm::tm_core::variable_rows(info_, *frame, {memory, opened_, hexadecimal_}, scope_);
+            if (auto globals = opentm::tm_core::global_variables_row(info_, frame->pc, {memory, opened_, hexadecimal_})) {
+                globals->name = tr("Globals").toStdString();
+                rows.push_back(std::move(*globals));
+            }
+        }
+    }
     if (!wanted_.isEmpty()) {
         fetch();
         return;
     }
     is_stale_ = false;
     give_up_->stop();
+    if (!frame) {
+        clear_rows();
+        set_note(tr("The stack cannot be followed up to this function, so its variables are not known."));
+        return;
+    }
+    if (!is_described) return no_debug_info();
+    frame_key_ = std::to_string(frame->cfa.value_or(0)) + ' ';
     show_rows(rows);
+    const bool only_globals = std::all_of(rows.begin(), rows.end(), [](const auto& row) { return row.key == opentm::tm_core::global_variables_key; });
+    if (level_ != 0 || scope_ != 0) set_note((only_globals ? tr("%1 is further up in the call stack. It has no variables.") : tr("The variables of %1, further up in the call stack:")).arg(QString::fromStdString(function)));
+    else set_note(only_globals ? tr("This function has no variables.") : QString());
 }
 
 void variables_panel::fetch() {
@@ -328,7 +375,6 @@ void variables_panel::after_answer() {
 void variables_panel::show_rows(const std::vector<variable_row>& rows) {
     dim_->stop();
     view_->setEnabled(true);
-    set_note(rows.empty() ? tr("This function has no variables.") : QString());
     const QSignalBlocker quiet(view_);   // what is opened here was opened by the user before
     fill(view_->invisibleRootItem(), rows);
 }
@@ -354,7 +400,7 @@ void variables_panel::fill(QTreeWidgetItem* parent, const std::vector<variable_r
         QString value;
         switch (r.what) {
         case variable_row::state::known:         value = QString::fromStdString(r.value); break;
-        case variable_row::state::optimized_out: value = tr("optimized out"); break;
+        case variable_row::state::optimized_out: value = r.at_entry.empty() ? tr("optimized out") : tr("optimized out, was %1 at function entry").arg(QString::fromStdString(r.at_entry)); break;
         case variable_row::state::not_available: value = tr("not available"); break;
         case variable_row::state::not_readable:  value = tr("not readable"); break;
         }
@@ -368,10 +414,11 @@ void variables_panel::fill(QTreeWidgetItem* parent, const std::vector<variable_r
         item->setData(col_name, role_number, r.is_number);
         item->setData(col_value, Qt::ForegroundRole, is_known ? QVariant() : QVariant(palette().brush(QPalette::Disabled, QPalette::Text)));
 
-        const auto old = before_.find(r.key);
+        const auto id  = value_key(r.key);
+        const auto old = before_.find(id);
         const bool changed = is_known && old != before_.end() && old->second != r.value;
         item->setData(col_value, Qt::BackgroundRole, changed ? QVariant(QColor(0xe0, 0xa0, 0x00, 0x50)) : QVariant());
-        if (is_known) now_[r.key] = r.value;
+        if (is_known) now_[id] = r.value;
 
         item->setChildIndicatorPolicy(r.can_open ? QTreeWidgetItem::ShowIndicator : QTreeWidgetItem::DontShowIndicator);
         fill(item, r.children);

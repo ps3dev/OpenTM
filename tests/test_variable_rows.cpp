@@ -121,7 +121,7 @@ TEST_CASE("variable rows: this has the members of the class", "[variable_rows]")
         CHECK(r.rows[0].name == "this");
         CHECK(r.rows[0].can_open);
         CHECK(r.rows[0].children.empty());   // not opened at first
-        r.open("area/this");
+        r.open("box::area/this");
         const auto& members = r.rows[0].children;
         REQUIRE(members.size() == 5);
         CHECK(members[0].name == "shape");   // the base classes
@@ -129,7 +129,7 @@ TEST_CASE("variable rows: this has the members of the class", "[variable_rows]")
         CHECK(members[2].name == "width_");
         CHECK(members[2].value == "6");
         CHECK(members[4].value == "{x = 1, y = 2, weight = 0.5}");
-        r.open("area/this/shape");
+        r.open("box::area/this/shape");
         CHECK(values(r.rows[0].children[0].children) == strings{"count=1", "id_=42"});   // without the pointer to the vtable
     }
 }

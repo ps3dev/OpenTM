@@ -19,6 +19,7 @@
 #include <QShortcut>
 #include <QDockWidget>
 #include <QSettings>
+#include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QToolBar>
 
@@ -47,6 +48,12 @@ QString hex64(quint64 v) {
 
 QString hex_short(quint64 v) {
     return QStringLiteral("0x%1").arg(v, 8, 16, QChar('0'));
+}
+
+enum stack_role { role_level = Qt::UserRole, role_scope, role_file = Qt::UserRole + 1, role_line };
+
+QString without_directory(const QString& file) {
+    return file.mid(std::max(file.lastIndexOf(QLatin1Char('/')), file.lastIndexOf(QChar(0x5c))) + 1);   // backslash
 }
 
 enum code_column { col_marker = 0, col_address, col_opcode, col_text, col_symbol, col_source };
@@ -595,12 +602,8 @@ void debugger_panel::on_memory_ready(quint64 address, QByteArray bytes) {
 QString debugger_panel::source_for(quint64 address, bool full_path) const {
     const auto at = lines_.find(address);
     if (!at) return {};
-    auto file = QString::fromStdString(at->file);
-    if (!full_path) {
-        const auto cut = std::max(file.lastIndexOf(QLatin1Char('/')), file.lastIndexOf(QChar(0x5c)));   // backslash
-        if (cut >= 0) file = file.mid(cut + 1);
-    }
-    return QStringLiteral("%1:%2").arg(file).arg(at->line);
+    const auto file = QString::fromStdString(at->file);
+    return QStringLiteral("%1:%2").arg(full_path ? file : without_directory(file)).arg(at->line);
 }
 
 QString debugger_panel::symbol_for(quint64 address) const {
@@ -703,20 +706,43 @@ void debugger_panel::show_callstack(quint64 base, const QByteArray& stack) {
         }
     }
 
+    const QSignalBlocker quiet(stack_view_);
     stack_view_->clear();
-    int level = 0;
+    const auto selected = variables_->selected();
+    std::size_t level = 0;
     for (const auto& f : frames) {
-        auto* item = new QTreeWidgetItem(stack_view_);
-        item->setData(1, Qt::UserRole, QVariant::fromValue<qulonglong>(f.address));
-        item->setText(0, QString::number(level++));
-        item->setText(1, hex64(f.address));
-        item->setText(2, symbol_for(f.address));
         // a caller goes on after its call, which can be the next line already
-        const auto in_line = level > 1 ? f.address - 4 : f.address;
-        item->setData(3, Qt::UserRole, QVariant::fromValue<qulonglong>(in_line));
-        item->setText(3, source_for(in_line));
-        item->setToolTip(3, source_for(in_line, true));
-        item->setText(4, hex64(f.frame));
+        const auto in_line = level > 0 ? f.address - 4 : f.address;
+        // functions the compiler has put into this one have an entry of their own, as if they had been called
+        const auto functions = variables_->functions_at(in_line);
+        for (std::size_t scope = 0; scope < std::max<std::size_t>(functions.size(), 1); ++scope) {
+            auto* item = new QTreeWidgetItem(stack_view_);
+            item->setData(0, role_level, QVariant::fromValue<qulonglong>(level));
+            item->setData(0, role_scope, QVariant::fromValue<qulonglong>(scope));
+            item->setData(1, Qt::UserRole, QVariant::fromValue<qulonglong>(f.address));
+            item->setText(0, QString::number(stack_view_->topLevelItemCount() - 1));
+            item->setText(1, hex64(f.address));
+            const bool is_inlined = scope < functions.size() && functions[scope].is_inlined;
+            item->setText(2, is_inlined ? tr("%1 (inlined)").arg(QString::fromStdString(functions[scope].name)) : symbol_for(f.address));
+            item->setData(3, Qt::UserRole, QVariant::fromValue<qulonglong>(in_line));
+            if (scope == 0) {
+                item->setText(3, source_for(in_line));
+                item->setToolTip(3, source_for(in_line, true));
+            } else {
+                // where the one before it has been put in
+                const auto& in = functions[scope - 1];
+                const auto file = QString::fromStdString(lines_.file_name(in.line_unit, in.file));
+                if (!file.isEmpty() && in.line != 0) {
+                    item->setData(3, role_file, file);
+                    item->setData(3, role_line, in.line);
+                    item->setText(3, QStringLiteral("%1:%2").arg(without_directory(file)).arg(in.line));
+                    item->setToolTip(3, QStringLiteral("%1:%2").arg(file).arg(in.line));
+                }
+            }
+            item->setText(4, hex64(f.frame));
+            if (level == selected.first && scope == selected.second && selected != std::pair<std::size_t, std::size_t>()) stack_view_->setCurrentItem(item);
+        }
+        ++level;
     }
     for (int c = 0; c < stack_view_->columnCount(); ++c) stack_view_->resizeColumnToContents(c);
 }
@@ -726,7 +752,10 @@ void debugger_panel::stack_frame_activated() {
     if (!item) return;
     bool ok = false;
     const auto address = item->data(1, Qt::UserRole).toULongLong(&ok);
-    if (ok && address != 0) show_code_at(address, item->data(3, Qt::UserRole).toULongLong());
+    variables_->select(item->data(0, role_level).toULongLong(), item->data(0, role_scope).toULongLong(), address);
+    if (!ok || address == 0) return;
+    show_code_at(address, item->data(3, Qt::UserRole).toULongLong());
+    if (const auto line = item->data(3, role_line).toInt(); line != 0) source_->show_line(item->data(3, role_file).toString(), line);
 }
 
 void debugger_panel::go_to_memory() {

@@ -13,6 +13,7 @@ add_executable(tm_core_tests
     recorded_stop.h
     test_debug_info.cpp
     test_variable_rows.cpp
+    test_call_frames.cpp
     test_source_lookup.cpp
     test_line_step.cpp
     test_tsmp_codec.cpp

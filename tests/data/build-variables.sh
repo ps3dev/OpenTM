@@ -10,9 +10,11 @@ cd "$(dirname "$0")"
 
 build() {
     local source="${1%%-*}" out="$1.elf"; shift
+    local sources=("$PWD/$source.cpp")
+    if [[ -e "$source.other.cpp" ]]; then sources+=("$PWD/$source.other.cpp"); fi
     "${PS3DEV:?}/ppu/bin/ppu-g++" -g "$@" -maltivec -std=gnu++17 -fno-exceptions -fno-rtti -fno-threadsafe-statics \
         -nostdlib -nostartfiles -DTO_RUN -Wl,-e,start_here -Wl,-z,max-page-size=4096 -ffile-prefix-map="$PWD=." \
-        "$PWD/$source.cpp" -o "$out"
+        "${sources[@]}" -o "$out"
 }
 
 build variables-O0        -O0 -gdwarf-5
@@ -26,3 +28,8 @@ build signs-dwarf2 -O0 -gdwarf-2 -gstrict-dwarf   # does not say what an enumera
 
 build names            -O0 -gdwarf-4
 build names-signatures -O0 -gdwarf-4 -fdebug-types-section
+
+build callers-Og -Og -gdwarf-4
+build callers-O2 -O2 -gdwarf-5
+
+build statics -O0 -gdwarf-4   # of two files; its .stop files are written by hand

@@ -36,6 +36,8 @@ TEST_CASE("C++ names become readable", "[source]") {
     CHECK(plain_name("_ZL9drawFramev") == "drawFrame");
     CHECK(plain_name("_ZN20RSXDebugFontRenderer10printStartEffff") == "RSXDebugFontRenderer::printStart");
     CHECK(plain_name("_ZNK3foo3barEv") == "foo::bar");
+    CHECK(plain_name("_ZN3boxC2Eiii") == "box::box");
+    CHECK(plain_name("_ZN4game3boxD1Ev") == "game::box::~box");
     CHECK_FALSE(plain_name("main"));
     CHECK_FALSE(plain_name("_Znwm"));
     CHECK_FALSE(plain_name("_Z99short"));

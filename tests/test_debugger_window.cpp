@@ -893,17 +893,20 @@ struct stopped_program {
     QList<std::pair<quint64, quint32>> asked;
     QList<std::pair<quint64, quint32>> waiting;
 
-    stopped_program() {
+    std::string data = OPENTM_SOURCE_DIR "/tests/data/";
+
+    explicit stopped_program(const std::string& program = "variables-O0") {
+        data += program.starts_with("variables") ? "variables-" : program + "-";
         w.show();
         REQUIRE((panel && variables));
         QObject::connect(variables, &variables_panel::memory_requested, [this](quint64 address, quint32 length) { asked << std::pair(address, length); });
         QObject::connect(panel, &debugger_panel::memory_requested, [this](quint64 address, quint32 length) { waiting << std::pair(address, length); });
-        REQUIRE(panel->load_symbols(QStringLiteral(OPENTM_SOURCE_DIR "/tests/data/variables-O0.elf")));
+        REQUIRE(panel->load_symbols(QString::fromStdString(OPENTM_SOURCE_DIR "/tests/data/" + program + ".elf")));
         QCoreApplication::processEvents();
     }
 
     void stop(const char* place, quint64 thread = 0x1) {
-        at.emplace(std::string(OPENTM_SOURCE_DIR "/tests/data/variables-") + place + ".stop");
+        at.emplace(data + place + ".stop");
         panel->on_thread_stopped(thread, at->frame.pc, 0);
         send_registers(thread);
     }
@@ -913,7 +916,7 @@ struct stopped_program {
         r.gpr_mask = r.fpr_mask = 0xffffffffu;
         r.spr_mask = 0xffff;
         r.pc = at->frame.pc;
-        for (const auto& [number, value] : at->registers) (number < 32 ? r.gpr[number] : r.fpr[number - 32]) = value;
+        for (const auto& [number, value] : at->registers) (number == 65 ? r.lr : number < 32 ? r.gpr[number] : r.fpr[number - 32]) = value;
         panel->on_registers_ready(thread, r);
     }
     // like the console: what comes after a gap is not there
@@ -1246,4 +1249,123 @@ TEST_CASE("the program named on the command line is the one that is debugged", "
         CHECK(no.text.contains("/app_home/a.self is still running"));
         CHECK_FALSE(server.methods.contains("target.reset"));
     }
+}
+
+TEST_CASE("the variables of a caller are shown when it is selected in the call stack", "[debugger_window][variables]") {
+    ensure_app();
+    stopped_program p("callers-Og");
+    p.stop("moved");
+    p.answer_all();
+    auto* stack = p.w.findChild<QDockWidget*>(QStringLiteral("pane_callstack"))->findChild<QTreeWidget*>();
+    REQUIRE(stack);
+    const auto entry = [&](int i) { REQUIRE(i < stack->topLevelItemCount()); return stack->topLevelItem(i); };
+    CHECK(entry(0)->text(2) == "game::player::moved (inlined)");
+    CHECK(entry(0)->text(3).startsWith("callers.cpp:"));
+    CHECK(entry(1)->text(3) == "callers.cpp:53");   // where it is inlined
+    CHECK(entry(1)->text(1) == entry(0)->text(1));
+    CHECK(entry(2)->text(1) == "0x0000000000010498");
+
+    CHECK(p.value("this") == "0x10010000");
+    CHECK(p.value("by") == "7");
+    CHECK(p.value("to") == "optimized out");
+    CHECK(p.variables->note().isEmpty());
+
+    stack->setCurrentItem(entry(1));
+    p.answer_all();
+    CHECK(p.value("kept") == "12");
+    CHECK(p.value("by") == "(no row)");
+    CHECK(p.variables->note().contains("middle"));
+    CHECK(p.w.findChild<source_panel*>()->view()->textCursor().blockNumber() + 1 == 53);
+
+    stack->setCurrentItem(entry(2));
+    p.answer_all();
+    CHECK(p.value("count") == "4");
+    CHECK(p.variables->note().contains("run_all"));
+
+    // the next stop starts with the function the program is in
+    p.stop("leaf");
+    p.answer_all();
+    CHECK(p.value("a") == "1432778743");
+    CHECK(p.variables->note().isEmpty());
+    CHECK(entry(0)->text(2).contains("leaf"));
+    stack->setCurrentItem(entry(2));
+    p.answer_all();
+    CHECK(p.value("kept") == "12");
+    CHECK_FALSE(p.is_marked(p.row("kept")));   // it had this value at the stop before
+    CHECK(p.value("inside") == "optimized out");
+
+    p.stop("changes");
+    p.answer_all();
+    CHECK(p.value("value") == "optimized out, was 4 at function entry");
+}
+
+TEST_CASE("variables with the same name in two files are different ones", "[debugger_window][variables]") {
+    ensure_app();
+    stopped_program p("statics");
+    const auto stop = [&p](const char* place) {
+        p.stop(place);
+        p.answer_all();
+        REQUIRE(p.row("Globals"));
+        return p.row("Globals");
+    };
+    stop("first")->setExpanded(true);
+    p.answer_all();
+    auto* globals = p.row("Globals");
+    CHECK(globals->text(2) == "statics.cpp");
+    CHECK(p.value("count", globals) == "1");
+    CHECK(p.value("where", globals) == "{x = 10, y = 20}");
+    p.row("where", globals)->setExpanded(true);
+    p.answer_all();
+    const std::unique_ptr<QMenu> menu(p.variables->menu_for(p.row("count", globals)));
+    for (auto* a : menu->actions()) {
+        if (a->text() == "Hexadecimal") a->trigger();
+    }
+    CHECK(p.value("count", globals) == "0x1");
+
+    globals = stop("second");
+    CHECK(globals->text(2) == "statics.other.cpp");
+    CHECK(p.value("count", globals) == "200");
+    CHECK(p.value("where", globals) == "{x = 30, y = 40}");
+    CHECK_FALSE(p.row("where", globals)->isExpanded());
+    CHECK_FALSE(p.is_marked(p.row("count", globals)));
+    CHECK_FALSE(p.is_marked(p.row("where", globals)));
+
+    globals = stop("first");
+    CHECK(p.value("count", globals) == "0x1");
+    CHECK(p.row("where", globals)->isExpanded());
+    CHECK_FALSE(p.is_marked(p.row("count", globals)));
+    CHECK_FALSE(p.is_marked(p.row("where", globals)));
+}
+
+TEST_CASE("the global variables of the source file are read when they are opened", "[debugger_window][variables]") {
+    ensure_app();
+    stopped_program p("callers-Og");
+    p.stop("moved");
+    p.answer_all();
+    auto* globals = p.row("Globals");
+    REQUIRE(globals);
+    CHECK(globals->text(2) == "callers.cpp");
+    CHECK_FALSE(globals->isExpanded());
+    CHECK(std::none_of(p.asked.begin(), p.asked.end(), [](const auto& q) { return q.first >= 0x10010000 && q.first < 0x10020000; }));
+    globals->setExpanded(true);
+    p.answer_all();
+    globals = p.row("Globals");
+    CHECK(p.value("game::lives", globals) == "3");
+    CHECK(p.value("counter", globals) == "1432778748");
+    CHECK_FALSE(p.is_marked(p.row("counter", globals)));
+
+    p.stop("changes");   // another function, but the same variables
+    p.answer_all();
+    globals = p.row("Globals");
+    CHECK(globals->isExpanded());
+    CHECK(p.value("counter", globals) == "-1429409304");
+    CHECK(p.is_marked(p.row("counter", globals)));
+    CHECK_FALSE(p.is_marked(p.row("game::lives", globals)));
+
+    p.stop("moved", 0x2);   // also in another thread
+    p.answer_all();
+    globals = p.row("Globals");
+    CHECK(p.value("counter", globals) == "1432778748");
+    CHECK(p.is_marked(p.row("counter", globals)));
+    CHECK_FALSE(p.is_marked(p.row("game::lives", globals)));
 }

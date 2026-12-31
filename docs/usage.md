@@ -26,6 +26,8 @@ The debugger, `opentm_dbg`, goes through the same server. Tools > Select Target 
 
 A console has one debugger window. Starting `opentm_dbg` for a console that is being debugged already, also without any arguments, brings that window to the front and ends. If that window does not respond within two seconds, it asks whether to take over. With `--load` or `--process`, and when such a console is chosen or attached to in another debugger, it asks: "Show That Window", "Take Over" or "Cancel". Taking over detaches the other window. The program is not ended and keeps its breakpoints, which the new window then lists, and the connection to the console stays. Different consoles get a window each, with `--target`. A debugger with `--standalone`, or one that uses another session server, is not noticed.
 
+The View menu shows and hides the panes of the debugger, also the disassembly, and Reset Layout brings them all back. Where the program stops at a place without a source file, the Source pane says so and has a button for the disassembly.
+
 The debugger can load a program or pick a running one from the command line:
 
 ```sh

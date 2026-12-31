@@ -170,6 +170,19 @@ source_panel::source_panel(QWidget* parent) : QWidget(parent) {
     find_->hide();
     bar->addWidget(find_);
     layout->addLayout(bar);
+
+    no_source_ = new QWidget(this);
+    auto* no_source_row = new QHBoxLayout(no_source_);
+    no_source_row->setContentsMargins(4, 0, 0, 0);
+    why_ = new QLabel(no_source_);
+    why_->setTextFormat(Qt::PlainText);   // names of C++ functions have < and >
+    why_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    no_source_row->addWidget(why_, 1);
+    auto* disassembly = new QPushButton(tr("Show Disassembly"), no_source_);
+    no_source_row->addWidget(disassembly);
+    layout->addWidget(no_source_);
+    connect(disassembly, &QPushButton::clicked, this, &source_panel::disassembly_requested);
+
     view_ = new source_view(this);
     layout->addWidget(view_, 1);
 
@@ -191,6 +204,7 @@ void source_panel::clear() {
     current_file_.clear();
     current_line_ = 0;
     find_->hide();
+    no_source_->hide();
     note_->clear();
     view_->set_current_line(0);
     view_->set_marks({}, {});
@@ -264,9 +278,22 @@ void source_panel::set_note(const QString& text) {
 }
 
 bool source_panel::show_line(const QString& file, int line) {
+    no_source_->hide();
     if (!open(file)) return false;
     view_->go_to_line(line);
     return true;
+}
+
+void source_panel::say_no_source(const QString& why) {
+    why_->setText(why);
+    why_->setToolTip(why);
+    no_source_->show();
+}
+
+void source_panel::forget_no_source() { no_source_->hide(); }
+
+void source_panel::toggle_breakpoint_at_cursor() {
+    if (!shown_path_.isEmpty()) emit breakpoint_toggled(file_, view_->textCursor().blockNumber() + 1);
 }
 
 void source_panel::set_current(const QString& file, int line) {

@@ -74,9 +74,9 @@ debugger_panel::debugger_panel(QWidget* parent) : QWidget(parent) {
     refresh_actions();
 }
 
-void debugger_panel::add_pane(const QString& title, const QString& id, QWidget* body, Qt::DockWidgetArea area)
+void debugger_panel::add_pane(const QString& title, const QString& id, QWidget* body)
 {
-    panes_.append(pane_spec{title, id, body, area});
+    panes_.append(pane_spec{title, id, body});
 }
 
 void debugger_panel::build_ui() {
@@ -136,7 +136,7 @@ void debugger_panel::build_ui() {
 
     bar->addSeparator();
     // F9 belongs to the panes, as it is for the one the cursor is in
-    bp_btn_ = button(QStringLiteral("breakpoint"), tr("Toggle Breakpoint"), tr("Set or remove a breakpoint at the selected instruction"), QKeySequence(Qt::Key_F9));
+    bp_btn_ = button(QStringLiteral("breakpoint"), tr("Toggle Breakpoint"), tr("Set or remove a breakpoint at the selected instruction, or at the line with the cursor in the source while the Disassembly is hidden"), QKeySequence(Qt::Key_F9));
 
     auto* spacer = new QWidget(this);
     spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
@@ -163,9 +163,11 @@ void debugger_panel::build_ui() {
     connect(bp_key, &QShortcut::activated, this, &debugger_panel::toggle_breakpoint_here);
 
     source_ = new source_panel(this);
-    add_pane(tr("Source"), QStringLiteral("pane_source"), source_, Qt::TopDockWidgetArea);
+    add_pane(tr("Source"), QStringLiteral("pane_source"), source_);
     connect(source_, &source_panel::file_shown, this, &debugger_panel::refresh_source);
     connect(source_, &source_panel::breakpoint_toggled, this, &debugger_panel::toggle_breakpoint_at_line);
+    connect(source_, &source_panel::disassembly_requested, this, &debugger_panel::disassembly_requested);
+    add_pane(tr("Disassembly"), QStringLiteral("pane_disassembly"), code_view_);
 
     regs_view_ = new QTableWidget(this);
     regs_view_->setFont(mono);
@@ -174,33 +176,32 @@ void debugger_panel::build_ui() {
     regs_view_->verticalHeader()->setVisible(false);
     regs_view_->horizontalHeader()->setStretchLastSection(true);
     regs_view_->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    add_pane(tr("Registers"), QStringLiteral("pane_registers"), regs_view_, Qt::RightDockWidgetArea);
+    add_pane(tr("Registers"), QStringLiteral("pane_registers"), regs_view_);
 
     stack_view_ = new QTreeWidget(this);
     stack_view_->setRootIsDecorated(false);
     stack_view_->setFont(mono);
     stack_view_->setColumnCount(5);
     stack_view_->setHeaderLabels({tr("#"), tr("Address"), tr("Function"), tr("Source"), tr("Frame")});
-    add_pane(tr("Callstack"), QStringLiteral("pane_callstack"), stack_view_, Qt::BottomDockWidgetArea);
+    add_pane(tr("Callstack"), QStringLiteral("pane_callstack"), stack_view_);
 
     threads_view_ = new QTreeWidget(this);
     threads_view_->setRootIsDecorated(false);
     threads_view_->setColumnCount(5);
     threads_view_->setHeaderLabels({tr("Thread"), tr("State"), tr("Name"), tr("Priority"), tr("Stack")});
-    add_pane(tr("Threads"), QStringLiteral("pane_threads"), threads_view_, Qt::BottomDockWidgetArea);
+    add_pane(tr("Threads"), QStringLiteral("pane_threads"), threads_view_);
 
     modules_view_ = new QTreeWidget(this);
     modules_view_->setRootIsDecorated(false);
     modules_view_->setColumnCount(5);
     modules_view_->setHeaderLabels({tr("Module"), tr("Attrib"), tr("Start"), tr("Stop"), tr("Size")});
-    add_pane(tr("Modules"), QStringLiteral("pane_modules"), modules_view_, Qt::BottomDockWidgetArea);
+    add_pane(tr("Modules"), QStringLiteral("pane_modules"), modules_view_);
 
     process_view_ = new QTreeWidget(this);
     process_view_->setRootIsDecorated(false);
     process_view_->setColumnCount(2);
     process_view_->setHeaderLabels({tr("Property"), tr("Value")});
-    add_pane(tr("Process"), QStringLiteral("pane_process"),
-                                  process_view_, Qt::BottomDockWidgetArea);
+    add_pane(tr("Process"), QStringLiteral("pane_process"), process_view_);
 
     auto* memory_page = new QWidget(this);
     auto* memory_layout = new QVBoxLayout(memory_page);
@@ -221,7 +222,7 @@ void debugger_panel::build_ui() {
     memory_view_->setColumnCount(3);
     memory_view_->setHeaderLabels({tr("Address"), tr("Hex"), tr("ASCII")});
     memory_layout->addWidget(memory_view_, 1);
-    add_pane(tr("Memory"), QStringLiteral("pane_memory"), memory_page, Qt::RightDockWidgetArea);
+    add_pane(tr("Memory"), QStringLiteral("pane_memory"), memory_page);
 
     auto* bp_page = new QWidget(this);
     auto* bp_layout = new QVBoxLayout(bp_page);
@@ -266,8 +267,7 @@ void debugger_panel::build_ui() {
     connect(watch_set, &QPushButton::clicked, this, &debugger_panel::set_typed_watchpoint);
     connect(watch_edit_, &QLineEdit::returnPressed, this, &debugger_panel::set_typed_watchpoint);
 
-    add_pane(tr("Breakpoints"), QStringLiteral("pane_breakpoints"), bp_page,
-             Qt::BottomDockWidgetArea);
+    add_pane(tr("Breakpoints"), QStringLiteral("pane_breakpoints"), bp_page);
 
     connect(bp_remove, &QPushButton::clicked, this, &debugger_panel::remove_selected_breakpoint);
     connect(bp_remove_all, &QPushButton::clicked, this, &debugger_panel::remove_all_breakpoints);
@@ -282,12 +282,12 @@ void debugger_panel::build_ui() {
     connect(tty_, &console_panel::channel_changed, this, [](const QString& name) {
         QSettings().setValue(QStringLiteral("debugger/tty_channel"), name);
     });
-    add_pane(tr("TTY"), QStringLiteral("pane_tty"), tty_, Qt::BottomDockWidgetArea);
+    add_pane(tr("TTY"), QStringLiteral("pane_tty"), tty_);
 
     log_view_ = new QPlainTextEdit(this);
     log_view_->setReadOnly(true);
     log_view_->setMaximumBlockCount(5000);
-    add_pane(tr("Log"), QStringLiteral("pane_log"), log_view_, Qt::BottomDockWidgetArea);
+    add_pane(tr("Log"), QStringLiteral("pane_log"), log_view_);
 
     connect(memory_go, &QPushButton::clicked, this, &debugger_panel::go_to_memory);
     connect(memory_edit_, &QLineEdit::returnPressed, this, &debugger_panel::go_to_memory);
@@ -298,7 +298,7 @@ void debugger_panel::build_ui() {
     connect(step_into_btn_, &QToolButton::clicked, this, &debugger_panel::step_into);
     connect(step_over_btn_, &QToolButton::clicked, this, &debugger_panel::step_over);
     connect(step_out_btn_, &QToolButton::clicked, this, &debugger_panel::step_out);
-    connect(bp_btn_, &QToolButton::clicked, this, &debugger_panel::toggle_breakpoint_here);
+    connect(bp_btn_, &QToolButton::clicked, this, &debugger_panel::toggle_breakpoint);
     connect(code_view_, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem*, int) { toggle_breakpoint_here(); });
     connect(regs_view_, &QTableWidget::cellDoubleClicked, this, &debugger_panel::edit_register);
     connect(code_view_, &QTreeWidget::itemSelectionChanged, this, &debugger_panel::refresh_actions);
@@ -306,7 +306,14 @@ void debugger_panel::build_ui() {
 
 }
 
-QWidget* debugger_panel::code_widget() const { return code_view_; }
+// neither hidden nor behind another tab
+bool debugger_panel::disassembly_on_screen() const { return code_view_->isVisible() && !code_view_->visibleRegion().isEmpty(); }
+bool debugger_panel::source_on_screen() const { return source_->isVisible() && !source_->visibleRegion().isEmpty(); }
+
+void debugger_panel::on_disassembly_shown() {
+    if (!std::exchange(scroll_when_shown_, false)) return;
+    if (auto* item = code_view_->currentItem()) code_view_->scrollToItem(item, QAbstractItemView::PositionAtCenter);
+}
 
 void debugger_panel::refresh_breakpoints() {
     if (!bp_view_) return;
@@ -421,7 +428,7 @@ void debugger_panel::refresh_actions() {
     step_into_btn_->setEnabled(have_pc);
     step_over_btn_->setEnabled(have_pc);
     step_out_btn_->setEnabled(have_pc && has_symbols());
-    bp_btn_->setEnabled(live && selected_address() != 0);
+    refresh_breakpoint_button();
     address_edit_->setEnabled(live);
 
     if (!supported_) return;
@@ -479,7 +486,10 @@ void debugger_panel::request_disassembly(quint64 address) {
 
 void debugger_panel::show_source_at(quint64 address) {
     const auto at = lines_.find(address);
-    if (at) source_->show_line(QString::fromStdString(at->file), static_cast<int>(at->line));
+    if (at && source_->show_line(QString::fromStdString(at->file), static_cast<int>(at->line))) return;
+    const auto named = symbol_for(address);
+    const auto place = named.isEmpty() ? hex64(address) : QStringLiteral("%1 (%2)").arg(named, hex64(address));
+    source_->say_no_source(at ? tr("The source file of %1 is not on this PC.").arg(place) : tr("There is no source for %1.").arg(place));
 }
 
 // the marks of the file that is shown, and where the program stands
@@ -798,9 +808,23 @@ void debugger_panel::redraw_disassembly() {
     if (auto* land = focus_item ? focus_item : pc_item) {
         code_view_->setCurrentItem(land);
         code_view_->scrollToItem(land, QAbstractItemView::PositionAtCenter);
+        scroll_when_shown_ = !disassembly_on_screen();
     }
     focus_address_ = 0;
     refresh_actions();
+}
+
+// the button in the toolbar, which has to guess what is meant
+// Only for what can be seen: the selected instruction, or else the line with the cursor.
+void debugger_panel::refresh_breakpoint_button() {
+    const bool instruction = selected_address() != 0 && disassembly_on_screen();
+    const bool line        = !process_threads().isEmpty() && !source_->file().isEmpty() && source_on_screen();
+    bp_btn_->setEnabled(supported_ && (instruction || line));
+}
+
+void debugger_panel::toggle_breakpoint() {
+    if (disassembly_on_screen() && selected_address() != 0) toggle_breakpoint_here();
+    else if (source_on_screen()) source_->toggle_breakpoint_at_cursor();
 }
 
 void debugger_panel::toggle_breakpoint_here() {
@@ -1070,7 +1094,10 @@ void debugger_panel::on_running_changed(bool running) {
         return;
     }
     running_ = running;
-    if (running) stopped_ = false;
+    if (running) {
+        stopped_ = false;
+        source_->forget_no_source();
+    }
     refresh_source();
     refresh_actions();
 }
@@ -1338,6 +1365,7 @@ void debugger_panel::on_session_invalidated() {
     pc_        = 0;
     thread_id_ = 0;
     code_view_->clear();
+    source_->forget_no_source();
     regs_view_->setRowCount(0);
     threads_view_->clear();
     refresh_actions();

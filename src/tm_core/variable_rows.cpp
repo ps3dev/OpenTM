@@ -173,8 +173,7 @@ struct maker {
 
     static std::string integer_text(const debug_type& t, std::uint64_t raw, unsigned bits, bool hex) {
         if (hex) return number_text("0x%llx", raw);
-        const bool is_signed = t.kind == type_kind::signed_integer || t.kind == type_kind::enumeration || (t.kind == type_kind::character && t.name.find("unsigned") == std::string::npos);
-        if (!is_signed || bits == 0) return std::to_string(raw);
+        if (!t.is_signed || bits == 0) return std::to_string(raw);
         return std::to_string(static_cast<std::int64_t>(raw << (64 - bits)) >> (64 - bits));
     }
 

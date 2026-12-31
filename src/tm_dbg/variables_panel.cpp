@@ -93,7 +93,8 @@ QMenu* variables_panel::menu_for(QTreeWidgetItem* item) {
     connect(hex, &QAction::toggled, this, [this, key](bool on) {
         if (on) hexadecimal_.insert(key);
         else    hexadecimal_.erase(key);
-        before_.clear();   // another text is not another value
+        // another text is not another value, also for what is in it
+        std::erase_if(before_, [&key](const auto& v) { return v.first == key || v.first.starts_with(key + '/'); });
         refresh();
     });
     const auto value = item->text(col_value);
@@ -141,6 +142,7 @@ void variables_panel::forget() {
     registers_.reset();
     before_.clear();
     now_.clear();
+    thread_.reset();
     is_new_stop_ = true;
     is_stale_    = false;
     ++stop_;
@@ -161,7 +163,9 @@ void variables_panel::set_waiting() {
 void variables_panel::show_frame(const dbgp::ppu_registers& registers, std::optional<quint64> frame_size) {
     // the registers are often read twice for one stop
     if (!is_new_stop_ && registers_ && registers_->thread_id == registers.thread_id && registers_->pc == registers.pc && registers_->gpr == registers.gpr && registers_->fpr == registers.fpr && registers_->gpr_mask == registers.gpr_mask) return;
-    const bool other_thread = registers_ && registers_->thread_id != registers.thread_id;
+    // the registers of the last stop are gone when the program has run in between
+    const bool other_thread = thread_ && *thread_ != registers.thread_id;
+    thread_ = registers.thread_id;
     if (other_thread) {
         before_.clear();
         now_.clear();

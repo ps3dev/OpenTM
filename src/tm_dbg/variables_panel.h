@@ -92,6 +92,7 @@ private:
 
     std::set<std::string>              opened_, hexadecimal_;
     std::map<std::string, std::string> before_, now_;   // values, by the key of the row
+    std::optional<quint64>             thread_;         // that they are from
 };
 
 } // namespace opentm::tm_ui

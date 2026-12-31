@@ -191,3 +191,38 @@ TEST_CASE("variable rows: captured variables, and types that are somewhere else"
     CHECK_FALSE(c.can_open);
     CHECK(rows_of::in(unknown, "to_tail").value == "0x0");
 }
+
+TEST_CASE("variable rows: the debug information says what is signed, not the name of the type", "[variable_rows]") {
+    for (const char* build : {"signs", "signs-dwarf2"}) {
+        INFO(build);
+        const auto path = std::string(OPENTM_SOURCE_DIR "/tests/data/") + build + ".elf";
+        debug_info   info;
+        symbol_table symbols;
+        REQUIRE(info.load(path));
+        REQUIRE(symbols.load(path));
+        REQUIRE(symbols.functions().size() == 1);
+        const auto& f = symbols.functions()[0];
+        frame_state frame;
+        frame.pc  = f.address + f.size / 2;
+        frame.cfa = 0xd0001000;
+        frame.register_value = [](unsigned) { return std::optional<std::uint64_t>(0xd0000f00); };
+        variable_query query;
+        query.opened = {"start_here/paint"};
+        query.memory = [](std::uint64_t, std::span<std::byte> bytes) { std::fill(bytes.begin(), bytes.end(), std::byte{0xc8}); return true; };
+        const auto rows = variable_rows(info, frame, query);
+        const auto value = [&](const char* name) { return rows_of::in(rows, name).value; };
+        CHECK(value("written") == "200");
+        CHECK(value("byte") == "200");
+        CHECK(value("fixed") == "200");
+        CHECK(value("letter") == "200");
+        CHECK(value("small") == "-56");
+        CHECK(value("small_too") == "-56");
+        CHECK(value("wide") == "51400");
+        CHECK(value("wider") == "3368601800");
+        CHECK(value("flags") == "3368601800");
+        CHECK(value("flag") == "200");
+        CHECK(value("level") == "-926365496");
+        CHECK(value("paint") == "{r = 200, g = 200, hi = 12, low = -8}");
+        CHECK(values(rows_of::in(rows, "paint").children) == strings{"r=200", "g=200", "hi=12", "low=-8"});
+    }
+}

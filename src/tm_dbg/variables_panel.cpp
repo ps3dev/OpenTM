@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <string_view>
 
 namespace opentm::tm_ui {
 
@@ -28,6 +29,8 @@ constexpr quint32 most_bytes = 0x1000;   // in one request
 
 enum column { col_name = 0, col_value, col_type };
 enum role { role_key = Qt::UserRole, role_number };
+
+bool is_global(const std::string& key) { return key.starts_with(opentm::tm_core::global_variables_key); }
 
 std::string key_of(const QTreeWidgetItem* item) { return item->data(col_name, role_key).toString().toStdString(); }
 
@@ -93,7 +96,11 @@ QMenu* variables_panel::menu_for(QTreeWidgetItem* item) {
     connect(hex, &QAction::toggled, this, [this, key](bool on) {
         if (on) hexadecimal_.insert(key);
         else    hexadecimal_.erase(key);
-        before_.clear();   // another text is not another value
+        // another text is not another value, also for what is in it
+        std::erase_if(before_, [&key](const auto& v) {
+            const auto row = std::string_view(v.first).substr(is_global(v.first) ? 0 : v.first.find(' ') + 1);   // see value_key()
+            return row == key || row.starts_with(key + '/');
+        });
         refresh();
     });
     const auto value = item->text(col_value);
@@ -143,6 +150,7 @@ void variables_panel::forget() {
     registers_.reset();
     before_.clear();
     now_.clear();
+    thread_.reset();
     is_new_stop_ = true;
     is_stale_    = false;
     ++stop_;
@@ -163,12 +171,13 @@ void variables_panel::set_waiting() {
 void variables_panel::show_frame(const dbgp::ppu_registers& registers, std::optional<quint64> frame_size) {
     // the registers are often read twice for one stop
     if (!is_new_stop_ && registers_ && registers_->thread_id == registers.thread_id && registers_->pc == registers.pc && registers_->gpr == registers.gpr && registers_->fpr == registers.fpr && registers_->gpr_mask == registers.gpr_mask) return;
-    const bool other_thread = registers_ && registers_->thread_id != registers.thread_id;
-    if (other_thread) {
-        before_.clear();
-        now_.clear();
-    } else if (is_new_stop_ && !now_.empty()) {
-        before_ = std::exchange(now_, {});
+    // the registers of the last stop are gone when the program has run in between
+    const bool other_thread = thread_ && *thread_ != registers.thread_id;
+    thread_ = registers.thread_id;
+    if (is_new_stop_ && !now_.empty()) before_ = std::exchange(now_, {});
+    if (other_thread) {   // only the global variables are the same ones
+        std::erase_if(before_, [](const auto& v) { return !is_global(v.first); });
+        std::erase_if(now_, [](const auto& v) { return !is_global(v.first); });
     }
     is_new_stop_ = false;
     level_ = scope_ = 0;
@@ -192,7 +201,7 @@ void variables_panel::select(std::size_t level, std::size_t scope, quint64 addre
 
 // A global variable is the same one in every function.
 std::string variables_panel::value_key(const std::string& key) const {
-    return key.starts_with(opentm::tm_core::global_variables_key) ? key : frame_key_ + key;
+    return is_global(key) ? key : frame_key_ + key;
 }
 
 void variables_panel::set_on_screen(bool on) {

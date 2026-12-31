@@ -41,6 +41,7 @@ struct debug_type {
     std::uint64_t              size = 0;
     type_id                    target = 0;    // of a pointer, a reference, an array or an enumeration
     std::vector<std::uint64_t> dimensions;    // of an array, 0 if not known
+    bool                       is_signed = false;       // of an integer, a character or an enumeration
     bool                       is_vector = false;
     bool                       is_incomplete = false;   // only declared here
     std::vector<member>        members;

@@ -1011,9 +1011,10 @@ debug_type debug_info::read_type(type_id id, int depth) const {
         switch (number(*e, DW_AT_encoding).value_or(0)) {
         case 0x02:            t.kind = type_kind::boolean; break;
         case 0x04:            t.kind = type_kind::floating; break;
-        case 0x05:            t.kind = type_kind::signed_integer; break;
+        case 0x05:            t.kind = type_kind::signed_integer; t.is_signed = true; break;
         case 0x07:            t.kind = type_kind::unsigned_integer; break;
-        case 0x06: case 0x08: case 0x10: t.kind = type_kind::character; break;
+        case 0x06:            t.kind = type_kind::character; t.is_signed = true; break;
+        case 0x08: case 0x10: t.kind = type_kind::character; break;   // plain char is unsigned on the PPU
         default:              break;
         }
         break;
@@ -1033,6 +1034,9 @@ debug_type debug_info::read_type(type_id id, int depth) const {
             if (value) t.enumerators.push_back({name_of(c), static_cast<std::int64_t>(value->number)});
             return true;
         });
+        // older versions do not say what it is made of
+        t.is_signed = t.target != 0 ? read_type(t.target, depth + 1).is_signed
+                                    : std::any_of(t.enumerators.begin(), t.enumerators.end(), [](const auto& v) { return v.value < 0; });
         break;
     case DW_TAG_array_type:
         t.kind = type_kind::array;

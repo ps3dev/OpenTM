@@ -905,19 +905,19 @@ struct stopped_program {
         QCoreApplication::processEvents();
     }
 
-    void stop(const char* place) {
+    void stop(const char* place, quint64 thread = 0x1) {
         at.emplace(data + place + ".stop");
-        panel->on_thread_stopped(0x1, at->frame.pc, 0);
-        send_registers();
+        panel->on_thread_stopped(thread, at->frame.pc, 0);
+        send_registers(thread);
     }
-    void send_registers() {
+    void send_registers(quint64 thread = 0x1) {
         opentm::tm_core::dbgp::ppu_registers r;
-        r.thread_id = 0x1;
+        r.thread_id = thread;
         r.gpr_mask = r.fpr_mask = 0xffffffffu;
         r.spr_mask = 0xffff;
         r.pc = at->frame.pc;
         for (const auto& [number, value] : at->registers) (number == 65 ? r.lr : number < 32 ? r.gpr[number] : r.fpr[number - 32]) = value;
-        panel->on_registers_ready(0x1, r);
+        panel->on_registers_ready(thread, r);
     }
     // like the console: what comes after a gap is not there
     void answer(std::pair<quint64, quint32> q) {
@@ -1031,6 +1031,61 @@ TEST_CASE("the variables of the function are shown where the program stops", "[d
     p.send_registers();
     CHECK(p.variables->view()->topLevelItemCount() == 0);
     CHECK(p.variables->note().contains("without -g"));
+}
+
+TEST_CASE("only what has changed is marked", "[debugger_window][variables]") {
+    ensure_app();
+    QSettings().remove(QStringLiteral("debugger/panes"));
+    stopped_program p;
+    p.stop("O0-simple");
+    p.answer_all();
+    const auto address_of = [&p](const char* name) {
+        opentm::tm_core::debug_info info;
+        REQUIRE(info.load(OPENTM_SOURCE_DIR "/tests/data/variables-O0.elf"));
+        for (const auto& v : info.variables_at(p.at->frame.pc)) {
+            if (v.name == name) return info.locate(v, p.at->frame).parts.at(0).number;
+        }
+        return std::uint64_t{0};
+    };
+    const auto i = address_of("i"), here = address_of("here");
+    REQUIRE((i != 0 && here != 0));
+    // the program runs on, and a thread stops at the same place with other values
+    const auto stop_with = [&](quint64 thread, std::uint32_t value) {
+        p.panel->on_running_changed(true);
+        p.panel->on_running_changed(false);
+        p.panel->on_thread_stopped(thread, p.at->frame.pc, 0);
+        p.set(i, value);
+        p.set(here + 4, value);
+        p.send_registers(thread);
+        p.answer_all();
+        REQUIRE(p.value("i") == QString::number(value));
+    };
+    stop_with(0x1, 3);
+    CHECK(p.is_marked(p.row("i")));
+    stop_with(0x2, 4);   // this is not a change
+    CHECK_FALSE(p.is_marked(p.row("i")));
+    CHECK_FALSE(p.is_marked(p.row("here")));
+    stop_with(0x2, 5);
+    CHECK(p.is_marked(p.row("i")));
+    stop_with(0x1, 6);
+    CHECK_FALSE(p.is_marked(p.row("i")));
+
+    // another form takes the mark from that row and what is in it only
+    p.row("here")->setExpanded(true);
+    p.answer_all();
+    stop_with(0x1, 7);
+    REQUIRE(p.is_marked(p.row("y", p.row("here"))));
+    const std::unique_ptr<QMenu> menu(p.variables->menu_for(p.row("here")));
+    for (auto* a : menu->actions()) {
+        if (a->text() == "Hexadecimal") a->trigger();
+    }
+    CHECK(p.value("y", p.row("here")) == "0x7");
+    CHECK_FALSE(p.is_marked(p.row("here")));
+    CHECK_FALSE(p.is_marked(p.row("y", p.row("here"))));
+    CHECK(p.is_marked(p.row("i")));
+    stop_with(0x1, 8);
+    CHECK(p.is_marked(p.row("y", p.row("here"))));
+    CHECK_FALSE(p.is_marked(p.row("x", p.row("here"))));
 }
 
 TEST_CASE("an answer that comes too late is not taken for a new value", "[debugger_window][variables]") {
@@ -1266,6 +1321,13 @@ TEST_CASE("the global variables of the source file are read when they are opened
     globals = p.row("Globals");
     CHECK(globals->isExpanded());
     CHECK(p.value("counter", globals) == "-1429409304");
+    CHECK(p.is_marked(p.row("counter", globals)));
+    CHECK_FALSE(p.is_marked(p.row("game::lives", globals)));
+
+    p.stop("moved", 0x2);   // also in another thread
+    p.answer_all();
+    globals = p.row("Globals");
+    CHECK(p.value("counter", globals) == "1432778748");
     CHECK(p.is_marked(p.row("counter", globals)));
     CHECK_FALSE(p.is_marked(p.row("game::lives", globals)));
 }

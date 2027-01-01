@@ -1776,3 +1776,40 @@ TEST_CASE("SPU threads are shown with their registers and local store", "[debugg
     CHECK(threads->topLevelItemCount() == 0);
     CHECK(registers->rowCount() == 0);
 }
+
+TEST_CASE("the thread list says that the threads run after they are continued", "[debugger_window]") {
+    ensure_app();
+    stopped_program p("vectors-Og");
+    auto* d = p.panel;
+    auto* threads = p.w.findChild<QDockWidget*>(QStringLiteral("pane_threads"))->findChild<QTreeWidget*>();
+    REQUIRE(threads);
+    const auto states = [threads] {
+        QStringList out;
+        for (int i = 0; i < threads->topLevelItemCount(); ++i) out << threads->topLevelItem(i)->text(1);
+        return out.join(QLatin1Char(' '));
+    };
+    QList<quint64> read;
+    QObject::connect(d, &debugger_panel::registers_requested, [&](quint64 t) { read << t; });
+
+    p.stop("leaf");
+    d->on_threads_ready(0, {thread(1, 6), thread(2, 6), thread(3, 3)});
+    CHECK(states() == "STOP STOP SLEEP");
+    d->on_running_changed(true);
+    CHECK(states() == "running running SLEEP");
+
+    // its registers cannot be read now
+    read.clear();
+    threads->setCurrentItem(threads->topLevelItem(1));
+    CHECK(read.isEmpty());
+
+    // the console has refused to continue them
+    d->on_running_changed(false);
+    CHECK(states() == "STOP STOP SLEEP");
+    threads->setCurrentItem(threads->topLevelItem(0));
+    CHECK(read == QList<quint64>{1});
+
+    d->on_running_changed(true);
+    d->on_thread_stopped(1, p.at->frame.pc, 0);
+    d->on_threads_ready(0, {thread(1, 6), thread(2, 6), thread(3, 3)});
+    CHECK(states() == "STOP STOP SLEEP");
+}

@@ -163,6 +163,7 @@ private:
     void show_spu_groups();
     void select_spu_thread(quint32 thread_id);
     void select_ppu_row();
+    void show_ppu_threads_running(bool running);
     void leave_spu_thread();
     void read_spu_thread();
     void toggle_spu_group();

@@ -56,6 +56,7 @@ QString hex_short(quint64 v) {
 
 enum stack_role { role_level = Qt::UserRole, role_scope, role_file = Qt::UserRole + 1, role_line };
 enum thread_role { role_stack_address = Qt::UserRole, role_stack_size };
+constexpr int role_continued = Qt::UserRole + 1;   // in the column of the state: it has been continued since the list was read
 // of the SPU rows, which have no PPU thread id in Qt::UserRole
 enum spu_role { role_spu_group = Qt::UserRole + 2, role_spu_thread };
 
@@ -1098,7 +1099,11 @@ void debugger_panel::do_step(const opentm::tm_core::line_stepper::action& next) 
         stopped_ = false;
         status_->setText(tr("stepping..."));
         // most steps are over before anybody could read that
-        QTimer::singleShot(300, this, [this] { if (stepper_) refresh_actions(); });
+        QTimer::singleShot(300, this, [this] {
+            if (!stepper_) return;
+            refresh_actions();
+            show_ppu_threads_running(true);
+        });
         break;
     }
     case kind::read:
@@ -1185,6 +1190,7 @@ void debugger_panel::do_resume() {
     const auto ids = process_threads();
     if (ids.isEmpty()) return;
     end_step();
+    step_from_ = 0;
     emit resume_requested(ids);
 }
 
@@ -1261,6 +1267,7 @@ void debugger_panel::on_running_changed(bool running) {
         return;
     }
     running_ = running;
+    show_ppu_threads_running(running);
     if (running) {
         stopped_ = false;
         source_->forget_no_source();
@@ -1268,6 +1275,19 @@ void debugger_panel::on_running_changed(bool running) {
     }
     refresh_source();
     refresh_actions();
+}
+
+// The list is only read again at the next stop, so until then it would say that the threads stand.
+void debugger_panel::show_ppu_threads_running(bool running) {
+    for (int i = 0; i < threads_view_->topLevelItemCount(); ++i) {
+        auto* item = threads_view_->topLevelItem(i);
+        const auto state = item->data(1, Qt::UserRole);
+        if (state.toUInt() != thread_state_stop) continue;
+        // a step by instruction continues one thread only
+        if (running && step_from_ != 0 && item->data(0, Qt::UserRole).toULongLong() != thread_id_) continue;
+        item->setData(1, role_continued, running);
+        item->setText(1, running ? tr("running") : QString::fromLatin1(opentm::tm_core::dbgp::ppu_thread_state_name(state.toUInt())));
+    }
 }
 
 void debugger_panel::on_registers_ready(quint64 thread_id, opentm::tm_core::dbgp::ppu_registers regs) {
@@ -1671,14 +1691,15 @@ void debugger_panel::thread_selected() {
     thread_id_ = tid;
 
     const auto state = item->data(1, Qt::UserRole).toUInt();
-    if (state != thread_state_stop) {
+    const bool continued = item->data(1, role_continued).toBool();
+    if (state != thread_state_stop || continued) {
         have_regs_ = false;
         regs_view_->setRowCount(0);
         variables_->set_waiting();
-        if (tid != reported_thread_ || state != reported_state_) {
+        if (tid != reported_thread_ || state != reported_state_ || continued) {
             reported_thread_ = tid;
             reported_state_  = state;
-            emit log_message(tr("-- thread %1 is %2, not halted. Press Halt to read its registers.").arg(hex_short(tid), QString::fromLatin1(opentm::tm_core::dbgp::ppu_thread_state_name(state))));
+            emit log_message(tr("-- thread %1 is %2, not halted. Press Halt to read its registers.").arg(hex_short(tid), item->text(1)));
         }
         refresh_actions();
         return;

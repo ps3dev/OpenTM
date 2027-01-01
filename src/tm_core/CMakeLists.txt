@@ -37,6 +37,8 @@ add_library(tm_core STATIC
     debug_info.h
     call_frames.cpp
     call_frames.h
+    std_types.cpp
+    std_types.h
     variable_rows.cpp
     variable_rows.h
     source_lookup.cpp

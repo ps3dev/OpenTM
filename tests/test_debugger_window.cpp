@@ -1351,6 +1351,39 @@ TEST_CASE("the variables of a caller are shown when it is selected in the call s
     CHECK(p.value("value") == "optimized out, was 4 at function entry");
 }
 
+TEST_CASE("a std::string and a std::vector are shown by what they contain", "[debugger_window][variables]") {
+    ensure_app();
+    stopped_program p("containers-O0");
+    p.stop("start");
+    p.answer_all();
+    CHECK(p.value("brief") == "not valid");
+    p.stop("filled");
+    p.answer_all();
+    CHECK(p.value("lengthy") == "\"a text that is too long to be inside\"");
+    CHECK(p.value("words") == "size 2 {\"one\", \"a second one that is long\"}");
+    p.row("numbers")->setExpanded(true);
+    p.answer_all();
+    REQUIRE(p.row("numbers")->childCount() == 4);
+    CHECK_FALSE(p.is_marked(p.row("[1]", p.row("numbers"))));
+
+    // an element changes
+    std::vector<std::uint64_t> elements;   // reserve() has left a copy behind, and the list it was made of
+    for (const auto& [address, b] : p.at->memory) {
+        if (address % 4 == 0 && p.at->read(address, 8) == 0x1fffffffe) elements.push_back(address);
+    }
+    REQUIRE_FALSE(elements.empty());
+    p.panel->on_running_changed(true);
+    p.panel->on_running_changed(false);
+    p.panel->on_thread_stopped(0x1, p.at->frame.pc, 0);
+    for (const auto address : elements) p.set(address + 4, 9);
+    p.send_registers();
+    p.answer_all();
+    CHECK(p.value("numbers") == "size 3 {1, 9, 3}");
+    CHECK(p.is_marked(p.row("numbers")));
+    CHECK(p.is_marked(p.row("[1]", p.row("numbers"))));
+    CHECK_FALSE(p.is_marked(p.row("[0]", p.row("numbers"))));
+}
+
 TEST_CASE("what the call stack has read is not read again for a caller", "[debugger_window][variables][callstack]") {
     ensure_app();
     stopped_program p("callers-Og");

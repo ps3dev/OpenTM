@@ -19,6 +19,7 @@ struct variable_row {
         optimized_out,
         not_available,   // it is somewhere this cannot be read from
         not_readable,    // the memory it is in
+        not_valid,       // such as a std::string whose constructor has not run yet
     };
     std::string   key;     // the same at every stop, for what is opened
     std::string   name;

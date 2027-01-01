@@ -38,6 +38,7 @@ struct debug_type {
 
     type_kind                  kind = type_kind::unknown;
     std::string                name;
+    std::string                structure_name;   // of a structure itself, also if name is from a typedef; without the namespace
     std::uint64_t              size = 0;
     type_id                    target = 0;    // of a pointer, a reference, an array or an enumeration
     std::vector<std::uint64_t> dimensions;    // of an array, 0 if not known

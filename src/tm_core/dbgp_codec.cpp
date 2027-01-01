@@ -433,10 +433,11 @@ std::optional<ppu_registers> parse_ppu_registers(const response& r) {
         out.fpr_mask |= 1u << i;
     }
 
-    std::uint64_t cr = 0, fpscr = 0;
+    std::uint64_t cr = 0, fpscr = 0, vscr = 0;
     const struct { std::uint16_t bit; std::size_t width; std::uint64_t* value; } specials[] = {
         {spr_pc, 8, &out.pc}, {spr_cr, 4, &cr},       {spr_lr, 8, &out.lr},
         {spr_ctr, 8, &out.ctr}, {spr_xer, 8, &out.xer}, {spr_fpscr, 4, &fpscr},
+        {spr_vscr, 4, &vscr},
     };
     for (const auto& s : specials) {
         if ((ack->spr_accepted & s.bit) == 0) continue;
@@ -445,6 +446,18 @@ std::optional<ppu_registers> parse_ppu_registers(const response& r) {
     }
     out.cr    = static_cast<std::uint32_t>(cr);
     out.fpscr = static_cast<std::uint32_t>(fpscr);
+    out.vscr  = static_cast<std::uint32_t>(vscr);
+
+    // behind a special register that is not known here, nobody can say where they start
+    constexpr std::uint16_t known = spr_pc | spr_cr | spr_lr | spr_ctr | spr_xer | spr_fpscr | spr_vscr;
+    if (out.spr_mask != ack->spr_accepted || (ack->spr_accepted & ~known) != 0) return out;
+    for (std::size_t i = 0; i < ppu_vmx_count; ++i) {
+        if (((ack->vmx_accepted >> i) & 1u) == 0) continue;
+        std::array<std::uint64_t, 2> value{};
+        if (!next(8, value[0]) || !next(8, value[1])) return out;
+        out.vmx[i] = value;
+        out.vmx_mask |= 1u << i;
+    }
     return out;
 }
 

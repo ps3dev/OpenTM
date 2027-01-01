@@ -344,6 +344,36 @@ TEST_CASE("breakpoints, stepping and the stop event", "[dbgp]") {
         CHECK_FALSE(regs->has_spr(spr_lr));
         CHECK_FALSE(regs->has_spr(spr_ctr));
         CHECK_FALSE(regs->has_spr(spr_xer));
+        CHECK(regs->vmx_mask == 0);
+    }
+
+    SECTION("vector registers come after the special ones") {
+        response r;
+        r.payload = from_hex("0000000001000080 ffffffff 00000002 ffffffff 00000000 00ff 0063 ffffffff 80000005"
+                             "00000000d0010ba0"
+                             "00000000000112cc 22000022 82004000 00010000"
+                             "3f80000040000000 4040000040900000"
+                             "0001020304050607 08090a0b0c0d0e0f"
+                             "ffffffffffffffff 0000000000000001");
+        const auto regs = parse_ppu_registers(r);
+        REQUIRE(regs.has_value());
+        CHECK(regs->gpr[1] == 0xd0010ba0);
+        CHECK(regs->fpscr == 0x82004000);
+        CHECK(regs->vscr == 0x00010000);
+        CHECK(regs->vmx_mask == 0x80000005);
+        CHECK(regs->vmx[0] == std::array<std::uint64_t, 2>{0x3f80000040000000, 0x4040000040900000});
+        CHECK(regs->vmx[2] == std::array<std::uint64_t, 2>{0x0001020304050607, 0x08090a0b0c0d0e0f});
+        CHECK(regs->vmx[31] == std::array<std::uint64_t, 2>{0xffffffffffffffff, 1});
+        CHECK_FALSE(regs->has_vmx(1));
+
+        // the last one is not complete
+        r.payload.resize(r.payload.size() - 8);
+        CHECK(parse_ppu_registers(r)->vmx_mask == 0x00000005);
+
+        // one of the special registers is not known, so where the others are is not either
+        r.payload[27] = std::byte{0xe3};
+        CHECK(parse_ppu_registers(r)->vmx_mask == 0);
+        CHECK(parse_ppu_registers(r)->pc == 0x000112cc);
     }
 }
 

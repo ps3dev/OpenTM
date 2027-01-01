@@ -354,10 +354,11 @@ void rpc_server::wire_session_events(managed* m) {
     });
     connect(s, &api::debug_registers_ready, this,
             [this, tag](quint64 tid, opentm::tm_core::dbgp::ppu_registers r) {
-        QJsonArray gprs, fprs;
+        QJsonArray gprs, fprs, vmx;
         for (auto v : r.gpr) gprs.append(hex(v));
         for (auto v : r.fpr) fprs.append(hex(v));
-        broadcast_event(tag, QStringLiteral("debug_registers"), {{"thread", hex(tid)}, {"pc", hex(r.pc)}, {"lr", hex(r.lr)}, {"ctr", hex(r.ctr)}, {"cr", hex(r.cr)}, {"xer", hex(r.xer)}, {"fpscr", hex(r.fpscr)}, {"gpr", gprs}, {"gpr_mask", hex(r.gpr_mask)}, {"fpr", fprs}, {"fpr_mask", hex(r.fpr_mask)}, {"spr_mask", hex(r.spr_mask)}});
+        for (const auto& v : r.vmx) vmx.append(QStringLiteral("%1%2").arg(v[0], 16, 16, QLatin1Char('0')).arg(v[1], 16, 16, QLatin1Char('0')));
+        broadcast_event(tag, QStringLiteral("debug_registers"), {{"thread", hex(tid)}, {"pc", hex(r.pc)}, {"lr", hex(r.lr)}, {"ctr", hex(r.ctr)}, {"cr", hex(r.cr)}, {"xer", hex(r.xer)}, {"fpscr", hex(r.fpscr)}, {"gpr", gprs}, {"gpr_mask", hex(r.gpr_mask)}, {"fpr", fprs}, {"fpr_mask", hex(r.fpr_mask)}, {"spr_mask", hex(r.spr_mask)}, {"vscr", hex(r.vscr)}, {"vmx", vmx}, {"vmx_mask", hex(r.vmx_mask)}});
     });
     connect(s, &api::debug_registers_written, this, [this, tag](quint64 tid, quint32 st) {
         broadcast_event(tag, QStringLiteral("debug_registers_written"), {{"thread", hex(tid)}, {"status", static_cast<qint64>(st)}});

@@ -119,7 +119,7 @@ The consequence for a client: after one of these the target is **not** connected
 | `debugger_show` | only to the client that debugs the console: it is to show its window - `token` |
 | `debug_memory` / `debug_memory_failed` | reply to `debug.read_memory` - `address`, `data` as hex, shorter if the end cannot be read / `status` |
 | `debug_memory_written` | reply to `debug.write_memory` - `address`, `status` |
-| `debug_registers` | reply to `debug.read_registers` - `thread`, `pc`, `lr`, `ctr`, `cr`, `xer`, `fpscr`, `gpr[]`, `fpr[]`; `gpr_mask`, `fpr_mask` and `spr_mask` say which of them the console delivered |
+| `debug_registers` | reply to `debug.read_registers` - `thread`, `pc`, `lr`, `ctr`, `cr`, `xer`, `fpscr`, `gpr[]`, `fpr[]`, `vscr`, `vmx[]` (the vector registers, each as 32 hex digits); `gpr_mask`, `fpr_mask`, `spr_mask` and `vmx_mask` say which of them the console delivered |
 | `debug_registers_written` | reply to `debug.write_gpr` - `thread`, `status` |
 | `debug_breakpoint_added` / `debug_breakpoint_removed` | `address`, `status` |
 | `debug_watchpoint` | `address`, `mode` (0 = removed, 5 = read, 6 = write, 7 = access), `status` |

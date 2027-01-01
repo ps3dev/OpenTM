@@ -4,6 +4,7 @@
 #include "ppc_stack.h"
 
 #include <algorithm>
+#include <array>
 #include <memory>
 #include <utility>
 
@@ -240,6 +241,24 @@ bool call_chain::add_caller() {
         return std::nullopt;
     };
 
+    const auto vector_before = [rules, cfa, vectors = frame.vector_value, memory = frame.memory](unsigned number) -> std::optional<std::array<std::uint64_t, 2>> {
+        if (!*rules) return std::nullopt;
+        const auto& known = (*rules)->registers;
+        auto it = known.find(77 + number);
+        if (it == known.end()) it = known.find(1124 + number);
+        const auto s = it != known.end() ? it->second : call_frame_info::saved{number >= 20 ? how::unchanged : how::lost, 0};
+        if (s.place == how::unchanged) return vectors ? vectors(number) : std::nullopt;
+        if (s.place == how::in_register) {
+            const auto other = vector_register(static_cast<std::uint64_t>(s.number));
+            return other && vectors ? vectors(*other) : std::nullopt;
+        }
+        if (s.place != how::at_offset) return std::nullopt;
+        const auto at    = cfa + static_cast<std::uint64_t>(s.number);
+        const auto first = memory(at, 8), second = memory(at + 8, 8);
+        if (!first || !second) return std::nullopt;
+        return std::array{*first, *second};
+    };
+
     const auto back = *rules ? before(return_address) : frame.memory(cfa + 16, 8);
     if (!back || *back < 4 || *back > 0xffffffffull) return false;
 
@@ -248,6 +267,7 @@ bool call_chain::add_caller() {
     caller.memory = frame.memory;
     // the call has overwritten lr, so a caller must have saved it
     caller.register_value = [before](unsigned number) { return number == return_address ? std::nullopt : before(number); };
+    caller.vector_value   = vector_before;
     caller.cfa    = stack_of_caller(caller, info_.at(caller.pc));
     caller.caller = [this, next = frames_.size() + 1] { return at(next); };
     if (caller.cfa && *caller.cfa <= cfa) caller.cfa.reset();

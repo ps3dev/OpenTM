@@ -23,6 +23,9 @@ build variables-Og-dwarf4 -Og -gdwarf-4   # what PSL1GHT uses
 build variables-O2        -O2 -gdwarf-5
 build variables-O2-dwarf2 -O2 -gdwarf-2
 
+build vectors-Og -Og -gdwarf-4
+build vectors-O2 -O2 -gdwarf-5
+
 build signs        -O0 -gdwarf-4
 build signs-dwarf2 -O0 -gdwarf-2 -gstrict-dwarf   # does not say what an enumeration is made of
 

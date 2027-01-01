@@ -2,6 +2,7 @@
 
 #include "elf_image.h"
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -57,11 +58,20 @@ struct debug_variable {
     std::uint64_t entry = 0;   // in .debug_info
 };
 
-// What locate() asks for. Registers have their numbers from the ABI: 0 to 31 are r0 to r31, 32 to 63 are f0 to f31.
+// Registers have their numbers from the ABI: 0 to 31 are r0 to r31, 32 to 63 are f0 to f31, and 77 to 108 are v0 to v31.
+// Some compilers use 1124 to 1155 for the vector registers.
+constexpr std::optional<unsigned> vector_register(std::uint64_t number) {
+    if (number >= 77 && number <= 108) return static_cast<unsigned>(number - 77);
+    if (number >= 1124 && number <= 1155) return static_cast<unsigned>(number - 1124);
+    return std::nullopt;
+}
+
+// What locate() asks for.
 struct frame_state {
     std::uint64_t                pc = 0;
     std::optional<std::uint64_t> cfa;   // the stack pointer of the caller
     std::function<std::optional<std::uint64_t>(unsigned number)>                      register_value;
+    std::function<std::optional<std::array<std::uint64_t, 2>>(unsigned number)>       vector_value;   // of v0 to v31, by 0 to 31
     std::function<std::optional<std::uint64_t>(std::uint64_t address, unsigned size)> memory;
     // The frame this one was called from, if it is known. Its pc is the last byte of the call, which can be the end of the
     // block it is in, and pc + 1 is where it goes on.

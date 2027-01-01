@@ -55,6 +55,8 @@ public:
     // True if this panel had asked for it. Others can wait for the same address, which only the size tells apart.
     bool take_memory(quint64 address, const QByteArray& bytes, bool others_wait);
     bool take_failure(quint64 address, bool others_wait);
+    // What somebody else has read at this stop, so that it is not read again.
+    void add_memory(quint64 address, const QByteArray& bytes);
 
     QTreeWidget* view() const { return view_; }
     QString      note() const;
@@ -64,13 +66,15 @@ signals:
     void memory_requested(quint64 address, quint32 length);
 
 private:
-    struct request { quint32 length = 0; unsigned stop = 0; };   // stop 0: too late
+    struct request { quint32 length = 0; unsigned stop = 0; };   // stop 0: given up
 
     void refresh();
     void fetch();
     void ask(quint64 address, quint32 length);
     void page_failed(quint64 page);
     void after_answer();
+    void give_up();
+    std::optional<request> take_request(quint64 address, bool others_wait, quint32 size);
     bool read(std::uint64_t address, std::span<std::byte> bytes);
     void show_rows(const std::vector<opentm::tm_core::variable_row>& rows);
     void fill(QTreeWidgetItem* parent, const std::vector<opentm::tm_core::variable_row>& rows);
@@ -95,6 +99,7 @@ private:
     quint64     address_ = 0;  // of that function, unless it is where the program is
     std::string frame_key_;    // tells the frames of a function that calls itself apart
     bool     is_stale_ = false;    // there is more to show than is shown
+    bool     asked_again_ = false; // at this stop, for what has not been answered
     unsigned stop_     = 0;        // counts them, so that a late answer is not taken for a new one
 
     // the memory of this stop, in pieces of page_size

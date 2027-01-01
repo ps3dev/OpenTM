@@ -39,7 +39,10 @@ namespace opentm::tm_ui {
 namespace {
 
 constexpr quint32 kCodeWindow = 0x200;
-constexpr quint32 stack_window = 0x800; // enough?
+constexpr quint32 stack_page   = 0x100;     // what the console is asked for at a time
+constexpr quint32 stack_first  = 0x800;     // enough for most programs
+constexpr quint32 stack_next   = 0x1000;
+constexpr quint64 stack_reach  = 0x1000000; // for a thread whose stack is not known
 constexpr quint32 memory_window = 0x200;
 
 QString hex64(quint64 v) {
@@ -51,6 +54,7 @@ QString hex_short(quint64 v) {
 }
 
 enum stack_role { role_level = Qt::UserRole, role_scope, role_file = Qt::UserRole + 1, role_line };
+enum thread_role { role_stack_address = Qt::UserRole, role_stack_size };
 
 QString without_directory(const QString& file) {
     return file.mid(std::max(file.lastIndexOf(QLatin1Char('/')), file.lastIndexOf(QChar(0x5c))) + 1);   // backslash
@@ -80,6 +84,11 @@ debugger_panel::debugger_panel(QWidget* parent) : QWidget(parent) {
     hide();
     build_ui();
     refresh_actions();
+    stack_give_up_ = new QTimer(this);
+    stack_give_up_->setSingleShot(true);
+    stack_give_up_->setInterval(5000);
+    stack_give_up_->setObjectName(QStringLiteral("callstack_give_up"));
+    connect(stack_give_up_, &QTimer::timeout, this, &debugger_panel::give_up_stack);
 }
 
 void debugger_panel::add_pane(const QString& title, const QString& id, QWidget* body)
@@ -579,9 +588,9 @@ void debugger_panel::on_memory_ready(quint64 address, QByteArray bytes) {
         do_step(stepper_->on_memory(ok && bytes.size() >= 8 ? std::optional<std::uint64_t>(value) : std::nullopt));
         return;
     }
-    if (variables_->take_memory(address, bytes, stack_requests_.contains(address) || memory_requests_.contains(address))) return;
-    if (stack_requests_.remove(address)) {
-        show_callstack(address, bytes);
+    if (variables_->take_memory(address, bytes, stack_waits_for(address) || memory_requests_.contains(address))) return;
+    if (stack_waits_for(address) || (stack_requests_.contains(address) && !memory_requests_.contains(address))) {
+        take_stack(address, bytes);
         return;
     }
     if (memory_requests_.remove(address)) {
@@ -659,30 +668,106 @@ bool debugger_panel::load_symbols(const QString& path, QString* error) {
     return true;
 }
 
-void debugger_panel::request_callstack() {
-    stack_view_->clear();
-    if (!have_regs_) return;
+void debugger_panel::forget_stack() {
+    ++stack_stop_;
+    stack_pages_.clear();
+    stack_asked_.reset();
+    stack_asked_again_ = false;
+}
 
+bool debugger_panel::stack_waits_for(quint64 address) const {
+    const auto stops = stack_requests_.value(address);
+    return std::any_of(stops.begin(), stops.end(), [](unsigned stop) { return stop != 0; });
+}
+
+quint64 debugger_panel::end_of_stack() const {
+    const auto sp = stack_at_.frame;
     for (int i = 0; i < threads_view_->topLevelItemCount(); ++i) {
-        auto* item = threads_view_->topLevelItem(i);
-        if (item->data(0, Qt::UserRole).toULongLong() == thread_id_) {
-            stack_top_ = item->data(4, Qt::UserRole).toULongLong();
-            break;
-        }
+        const auto* item = threads_view_->topLevelItem(i);
+        if (item->data(0, Qt::UserRole).toULongLong() != stack_thread_) continue;
+        const auto from = item->data(4, role_stack_address).toULongLong();
+        const auto size = item->data(4, role_stack_size).toULongLong();
+        if (sp >= from && sp - from < size) return from + size;
     }
+    return sp + std::min<quint64>(stack_reach, ~sp);
+}
 
-    //r1 = sp
+void debugger_panel::request_callstack() {
+    const auto pc = regs_.pc != 0 ? regs_.pc : pc_;
     const auto sp = regs_.gpr[1];
-    if (sp == 0) return;
+    // the registers are often read twice for one stop
+    if (stack_thread_ != thread_id_ || stack_at_.address != pc || stack_at_.frame != sp) forget_stack();
+    stack_thread_ = thread_id_;
+    stack_at_     = {pc, sp};
+    if (stack_pages_.isEmpty()) stack_view_->clear();
+    if (sp != 0) follow_callstack();
+}
 
-    auto window = stack_window;
-    if (stack_top_ > sp && (stack_top_ - sp) < window) {
-        window = static_cast<quint32>(stack_top_ - sp);
+// Shows the callers as far as the stack is known, and asks for the part that is needed to go on.
+void debugger_panel::follow_callstack() {
+    if (stack_asked_) return;
+
+    const auto read = [this](quint64 address) -> std::optional<std::uint64_t> {
+        const auto page = stack_pages_.constFind(address & ~quint64{stack_page - 1});
+        const auto at   = static_cast<qsizetype>(address % stack_page);
+        if (page == stack_pages_.cend() || page->size() < at + 8) return std::nullopt;
+        std::uint64_t v = 0;
+        for (qsizetype i = 0; i < 8; ++i) v = (v << 8) | static_cast<std::uint8_t>(page->at(at + i));
+        return v;
+    };
+    std::optional<opentm::tm_core::top_frame> top;
+    if (const auto* f = symbols_.find(stack_at_.address); f && f->size != 0 && regs_.has_spr(opentm::tm_core::dbgp::spr_lr)) {
+        if (const auto layout = opentm::tm_core::frame_at(program_code_, *f, stack_at_.address)) top = {layout->size, layout->lr_in_register ? std::optional(regs_.lr) : std::nullopt};
     }
-    if (window < 32) return;
+    const auto walk = opentm::tm_core::walk_stack(read, stack_at_.address, stack_at_.frame, top);
 
-    stack_requests_.insert(sp);
-    emit memory_requested(sp, window);
+    const bool is_first = stack_pages_.isEmpty();
+    const auto page     = walk.missing.value_or(0) & ~quint64{stack_page - 1};
+    const auto end      = end_of_stack();
+    if (walk.missing && *walk.missing >= stack_at_.frame && *walk.missing < end && !stack_pages_.contains(page)) {
+        const auto length = std::min<quint64>(is_first ? stack_first : stack_next, (end - page + stack_page - 1) & ~quint64{stack_page - 1});
+        stack_asked_ = page;
+        stack_requests_[page].append(stack_stop_);
+        stack_give_up_->start();
+        emit memory_requested(page, static_cast<quint32>(length));
+        // the first callers are there at once, and the others together
+        if (is_first || stack_view_->topLevelItemCount() != 0) return;
+    }
+    show_callstack(walk);
+}
+
+// Empty if it cannot be read.
+void debugger_panel::take_stack(quint64 address, const QByteArray& bytes) {
+    const auto it = stack_requests_.find(address);
+    // one that was given up is most likely lost, so the answer is for the next one
+    auto of = std::find_if(it->begin(), it->end(), [](unsigned stop) { return stop != 0; });
+    if (of == it->end()) of = it->begin();
+    const auto stop = *of;
+    it->erase(of);
+    if (it->isEmpty()) stack_requests_.erase(it);
+    if (stop == stack_stop_) add_stack(address, bytes);   // or it is too late
+}
+
+// An answer has not come. It may be lost, or taken for one of the stop before, so it is asked for once more.
+void debugger_panel::give_up_stack() {
+    for (auto& stops : stack_requests_) stops.fill(0);
+    if (!stack_asked_) return;
+    if (stack_asked_again_) {
+        add_stack(*stack_asked_, {});
+        return;
+    }
+    stack_asked_again_ = true;
+    stack_asked_.reset();
+    follow_callstack();
+}
+
+void debugger_panel::add_stack(quint64 address, const QByteArray& bytes) {
+    if (bytes.isEmpty() && stack_pages_.isEmpty()) emit log_message(tr("!! debugger: could not read the stack at %1, so the callers are not known").arg(hex64(address)));
+    // a page that cannot be read is an empty one
+    stack_pages_.insert(address, bytes.left(stack_page));
+    for (qsizetype at = stack_page; at < bytes.size(); at += stack_page) stack_pages_.insert(address + static_cast<quint64>(at), bytes.mid(at, stack_page));
+    stack_asked_.reset();
+    follow_callstack();
 }
 
 void debugger_panel::show_variables() {
@@ -694,23 +779,12 @@ void debugger_panel::show_variables() {
     variables_->show_frame(regs_, size);
 }
 
-void debugger_panel::show_callstack(quint64 base, const QByteArray& stack) {
-    const std::span<const std::byte> view(
-        reinterpret_cast<const std::byte*>(stack.constData()),
-        static_cast<std::size_t>(stack.size()));
-    auto frames = opentm::tm_core::walk_stack(view, base, pc_, base);
-    namespace dbgp = opentm::tm_core::dbgp;
-    if (const auto* f = symbols_.find(pc_); f && f->size != 0 && regs_.has_spr(dbgp::spr_lr)) {
-        if (const auto layout = opentm::tm_core::frame_at(program_code_, *f, pc_)) {
-            frames = opentm::tm_core::walk_stack(view, base, pc_, base, layout->size, layout->lr_in_register ? std::optional(regs_.lr) : std::nullopt);
-        }
-    }
-
+void debugger_panel::show_callstack(const opentm::tm_core::stack_walk& walk) {
     const QSignalBlocker quiet(stack_view_);
     stack_view_->clear();
     const auto selected = variables_->selected();
     std::size_t level = 0;
-    for (const auto& f : frames) {
+    for (const auto& f : walk.frames) {
         // a caller goes on after its call, which can be the next line already
         const auto in_line = level > 0 ? f.address - 4 : f.address;
         // functions the compiler has put into this one have an entry of their own, as if they had been called
@@ -744,6 +818,11 @@ void debugger_panel::show_callstack(quint64 base, const QByteArray& stack) {
         }
         ++level;
     }
+    if (walk.has_more) {
+        auto* item = new QTreeWidgetItem(stack_view_);
+        item->setText(2, tr("(more callers)"));
+        item->setFlags(Qt::NoItemFlags);
+    }
     for (int c = 0; c < stack_view_->columnCount(); ++c) stack_view_->resizeColumnToContents(c);
 }
 
@@ -752,6 +831,7 @@ void debugger_panel::stack_frame_activated() {
     if (!item) return;
     bool ok = false;
     const auto address = item->data(1, Qt::UserRole).toULongLong(&ok);
+    for (auto page = stack_pages_.cbegin(); page != stack_pages_.cend(); ++page) variables_->add_memory(page.key(), page.value());
     variables_->select(item->data(0, role_level).toULongLong(), item->data(0, role_scope).toULongLong(), address);
     if (!ok || address == 0) return;
     show_code_at(address, item->data(3, Qt::UserRole).toULongLong());
@@ -797,13 +877,13 @@ void debugger_panel::on_memory_read_failed(quint64 address, quint32 status) {
         do_step(stepper_->on_memory(std::nullopt));
         return;
     }
-    if (variables_->take_failure(address, stack_requests_.contains(address) || memory_requests_.contains(address))) return;
+    if (variables_->take_failure(address, stack_waits_for(address) || memory_requests_.contains(address))) return;
     if (memory_requests_.remove(address)) {
         emit log_message(tr("!! debugger: cannot read %1 - not mapped?").arg(hex64(address)));
         return;
     }
-    if (stack_requests_.remove(address)) {
-        emit log_message(tr("!! debugger: could not read the stack at %1, so there is no callstack to show").arg(hex64(address)));
+    if (stack_requests_.contains(address)) {
+        take_stack(address, {});
         return;
     }
     last_read_status_ = status;
@@ -1098,6 +1178,7 @@ void debugger_panel::on_thread_stopped(quint64 thread_id, quint64 address, quint
     }
 
     variables_->on_new_stop();
+    forget_stack();
     thread_id_ = thread_id;
     pc_        = address;
     stopped_   = true;
@@ -1127,6 +1208,7 @@ void debugger_panel::on_halt_finished(quint32 status) {
 }
 
 void debugger_panel::on_running_changed(bool running) {
+    if (running) forget_stack();
     if (stepper_) {
         // short stops in between are no news
         running_ = true;
@@ -1273,6 +1355,8 @@ void debugger_panel::on_threads_ready(std::uint32_t, QList<opentm::tm_core::dbgp
         item->setText(2, QString::fromStdString(t.name));
         item->setText(3, QString::number(t.priority));
         item->setText(4, tr("%1  (%2 KB)").arg(hex64(t.stack_addr)).arg(t.stack_size / 1024));
+        item->setData(4, role_stack_address, QVariant::fromValue<qulonglong>(t.stack_addr));
+        item->setData(4, role_stack_size, QVariant::fromValue<qulonglong>(t.stack_size));
         if (!halted && t.state == thread_state_stop) halted = item;
     }
     if (!halted && !auto_halted_ && !all_threads_.isEmpty()) {
@@ -1298,7 +1382,6 @@ void debugger_panel::on_threads_ready(std::uint32_t, QList<opentm::tm_core::dbgp
             auto* item = threads_view_->topLevelItem(i);
             if (item->data(0, Qt::UserRole).toULongLong() != thread_id_) continue;
             threads_view_->setCurrentItem(item);
-            stack_top_ = item->data(4, Qt::UserRole).toULongLong();
             if (item->data(1, Qt::UserRole).toUInt() == thread_state_stop && !have_regs_) {
                 emit registers_requested(thread_id_);
             }
@@ -1349,7 +1432,6 @@ void debugger_panel::thread_selected() {
     const auto tid = item->data(0, Qt::UserRole).toULongLong(&ok);
     if (!ok || tid == 0) return;
     thread_id_ = tid;
-    stack_top_ = item->data(4, Qt::UserRole).toULongLong();
 
     const auto state = item->data(1, Qt::UserRole).toUInt();
     if (state != thread_state_stop) {
@@ -1398,6 +1480,7 @@ void debugger_panel::on_session_invalidated() {
     halt_settle_retries_ = 0;
     pc_insn_.reset();
     stack_requests_.clear();
+    forget_stack();
     memory_requests_.clear();
     variables_->forget();
     if (stack_view_) stack_view_->clear();

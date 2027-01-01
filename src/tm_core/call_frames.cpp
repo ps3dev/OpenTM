@@ -1,6 +1,7 @@
 #include "call_frames.h"
 
 #include "dwarf_reader.h"
+#include "ppc_stack.h"
 
 #include <algorithm>
 #include <memory>
@@ -10,8 +11,7 @@ namespace opentm::tm_core {
 
 namespace {
 
-constexpr unsigned    stack_pointer = 1, return_address = 65;
-constexpr std::size_t most_frames = 64;
+constexpr unsigned stack_pointer = 1, return_address = 65;
 
 // what a function has to leave as it was, so it is unchanged unless the function says something else
 bool is_kept(unsigned number) { return number == 2 || (number >= 13 && number <= 31) || (number >= 46 && number <= 63); }
@@ -219,7 +219,7 @@ const frame_state* call_chain::at(std::size_t level) {
 bool call_chain::add_caller() {
     using how = call_frame_info::saved::how;
     const auto& frame = frames_.back();
-    if (frames_.size() >= most_frames || !frame.cfa || !frame.memory || !frame.register_value) return false;
+    if (frames_.size() >= most_stack_frames || !frame.cfa || !frame.memory || !frame.register_value) return false;
     const auto cfa   = *frame.cfa;
     const auto rules = std::make_shared<const std::optional<call_frame_info::rules>>(info_.at(frame.pc));
 

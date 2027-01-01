@@ -886,6 +886,17 @@ TEST_CASE("where there is no source, the debugger offers the disassembly", "[deb
 namespace {
 
 // the console, as far as the variables need it: one recorded place in the program
+// runs out once, without the wait
+void run_out(QTimer* timer) {
+    bool done = false;
+    const auto seen = QObject::connect(timer, &QTimer::timeout, [&done] { done = true; });
+    const auto interval = timer->interval();
+    timer->start(50);
+    REQUIRE(wait_for([&] { return done; }));
+    QObject::disconnect(seen);
+    timer->setInterval(interval);
+}
+
 struct stopped_program {
     debugger_window      w{{}, {}};
     debugger_panel*      panel = w.findChild<debugger_panel*>();
@@ -1106,6 +1117,46 @@ TEST_CASE("an answer that comes too late is not taken for a new value", "[debugg
     CHECK(p.value("i") == "2");
 }
 
+TEST_CASE("the variables are there again after an answer was lost", "[debugger_window][variables]") {
+    ensure_app();
+    stopped_program p;
+    auto* give_up = p.variables->findChild<QTimer*>(QStringLiteral("variables_give_up"));
+    REQUIRE(give_up);
+    const auto stop_again = [&] {
+        p.panel->on_running_changed(true);
+        p.panel->on_running_changed(false);
+        p.waiting.clear();
+        p.asked.clear();
+        p.stop("O0-simple");
+    };
+    p.stop("O0-simple");
+    const auto lost = p.asked;
+    REQUIRE_FALSE(lost.isEmpty());
+    p.waiting.clear();
+    p.asked.clear();
+    run_out(give_up);
+    REQUIRE(p.asked == lost);
+
+    SECTION("the second answer comes") {
+        p.answer_all();
+        CHECK(p.value("i") == "2");
+        // the first one was only late
+        p.set(lost.last().first, 0x12345678);
+        for (const auto& q : lost) p.answer(q);
+        CHECK(p.value("i") == "2");
+    }
+    SECTION("neither comes") {
+        p.waiting.clear();
+        p.asked.clear();
+        run_out(give_up);
+        CHECK(p.asked.isEmpty());
+        CHECK(p.value("i") == "not readable");
+        stop_again();
+        p.answer_all();
+        CHECK(p.value("i") == "2");
+    }
+}
+
 TEST_CASE("nothing is read for variables that nobody can see", "[debugger_window][variables]") {
     ensure_app();
     QSettings().remove(QStringLiteral("debugger/panes"));
@@ -1300,6 +1351,20 @@ TEST_CASE("the variables of a caller are shown when it is selected in the call s
     CHECK(p.value("value") == "optimized out, was 4 at function entry");
 }
 
+TEST_CASE("what the call stack has read is not read again for a caller", "[debugger_window][variables][callstack]") {
+    ensure_app();
+    stopped_program p("callers-Og");
+    p.stop("moved");
+    p.answer_all();
+    auto* stack = p.w.findChild<QDockWidget*>(QStringLiteral("pane_callstack"))->findChild<QTreeWidget*>();
+    REQUIRE(stack->topLevelItemCount() > 2);
+    p.asked.clear();
+    stack->setCurrentItem(stack->topLevelItem(2));
+    CHECK(p.asked.isEmpty());
+    p.answer_all();
+    CHECK(p.value("count") == "4");
+}
+
 TEST_CASE("variables with the same name in two files are different ones", "[debugger_window][variables]") {
     ensure_app();
     stopped_program p("statics");
@@ -1458,6 +1523,54 @@ TEST_CASE("the call stack is read as far as the callers go", "[debugger_window][
         REQUIRE(stack->topLevelItemCount() == 257);
         CHECK(stack->topLevelItem(256)->text(2) == "(more callers)");
         CHECK_FALSE(stack->topLevelItem(256)->flags().testFlag(Qt::ItemIsSelectable));
+    }
+
+    SECTION("an answer is lost") {
+        auto* give_up = p.panel->findChild<QTimer*>(QStringLiteral("callstack_give_up"));
+        REQUIRE(give_up);
+        frames(60, [](int) -> quint64 { return 0x80; });
+        stop();
+        const auto lost = p.waiting;
+        p.waiting.clear();
+
+        SECTION("it is asked for once more") {
+            run_out(give_up);
+            REQUIRE(p.waiting == lost);
+            p.answer_all();
+            CHECK(stack->topLevelItemCount() == 61);
+            run_out(give_up);
+            CHECK(p.waiting.isEmpty());
+            // it has only been late, and is not taken for anything else
+            const auto code = p.w.findChild<QDockWidget*>(QStringLiteral("pane_disassembly"))->findChild<QTreeWidget*>();
+            REQUIRE(code);
+            const auto lines = code->topLevelItemCount();
+            p.answer(lost.first());
+            CHECK(code->topLevelItemCount() == lines);
+            CHECK(stack->topLevelItemCount() == 61);
+        }
+        SECTION("and the next one too") {
+            run_out(give_up);
+            p.waiting.clear();
+            run_out(give_up);
+            CHECK(p.waiting.isEmpty());
+            CHECK(stack->topLevelItemCount() == 1);
+            stop();
+            p.answer_all();
+            CHECK(stack->topLevelItemCount() == 61);
+        }
+        SECTION("the program stops again before that is noticed") {
+            p.panel->on_running_changed(true);
+            p.panel->on_running_changed(false);
+            stop();
+            p.answer_all();
+            CHECK(stack->topLevelItemCount() == 0);   // it could be the old one
+            run_out(give_up);
+            p.answer_all();
+            CHECK(stack->topLevelItemCount() == 61);
+            stop();
+            p.answer_all();
+            CHECK(stack->topLevelItemCount() == 61);
+        }
     }
 
     SECTION("answers for the stop before are not used") {

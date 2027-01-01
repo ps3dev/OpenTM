@@ -84,6 +84,11 @@ debugger_panel::debugger_panel(QWidget* parent) : QWidget(parent) {
     hide();
     build_ui();
     refresh_actions();
+    stack_give_up_ = new QTimer(this);
+    stack_give_up_->setSingleShot(true);
+    stack_give_up_->setInterval(5000);
+    stack_give_up_->setObjectName(QStringLiteral("callstack_give_up"));
+    connect(stack_give_up_, &QTimer::timeout, this, &debugger_panel::give_up_stack);
 }
 
 void debugger_panel::add_pane(const QString& title, const QString& id, QWidget* body)
@@ -583,8 +588,8 @@ void debugger_panel::on_memory_ready(quint64 address, QByteArray bytes) {
         do_step(stepper_->on_memory(ok && bytes.size() >= 8 ? std::optional<std::uint64_t>(value) : std::nullopt));
         return;
     }
-    if (variables_->take_memory(address, bytes, stack_requests_.contains(address) || memory_requests_.contains(address))) return;
-    if (stack_requests_.contains(address)) {
+    if (variables_->take_memory(address, bytes, stack_waits_for(address) || memory_requests_.contains(address))) return;
+    if (stack_waits_for(address) || (stack_requests_.contains(address) && !memory_requests_.contains(address))) {
         take_stack(address, bytes);
         return;
     }
@@ -667,6 +672,12 @@ void debugger_panel::forget_stack() {
     ++stack_stop_;
     stack_pages_.clear();
     stack_asked_.reset();
+    stack_asked_again_ = false;
+}
+
+bool debugger_panel::stack_waits_for(quint64 address) const {
+    const auto stops = stack_requests_.value(address);
+    return std::any_of(stops.begin(), stops.end(), [](unsigned stop) { return stop != 0; });
 }
 
 quint64 debugger_panel::end_of_stack() const {
@@ -717,6 +728,7 @@ void debugger_panel::follow_callstack() {
         const auto length = std::min<quint64>(is_first ? stack_first : stack_next, (end - page + stack_page - 1) & ~quint64{stack_page - 1});
         stack_asked_ = page;
         stack_requests_[page].append(stack_stop_);
+        stack_give_up_->start();
         emit memory_requested(page, static_cast<quint32>(length));
         // the first callers are there at once, and the others together
         if (is_first || stack_view_->topLevelItemCount() != 0) return;
@@ -726,11 +738,30 @@ void debugger_panel::follow_callstack() {
 
 // Empty if it cannot be read.
 void debugger_panel::take_stack(quint64 address, const QByteArray& bytes) {
-    const auto it   = stack_requests_.find(address);
-    const auto stop = it->takeFirst();
+    const auto it = stack_requests_.find(address);
+    // one that was given up is most likely lost, so the answer is for the next one
+    auto of = std::find_if(it->begin(), it->end(), [](unsigned stop) { return stop != 0; });
+    if (of == it->end()) of = it->begin();
+    const auto stop = *of;
+    it->erase(of);
     if (it->isEmpty()) stack_requests_.erase(it);
-    if (stop != stack_stop_) return;   // too late
+    if (stop == stack_stop_) add_stack(address, bytes);   // or it is too late
+}
 
+// An answer has not come. It may be lost, or taken for one of the stop before, so it is asked for once more.
+void debugger_panel::give_up_stack() {
+    for (auto& stops : stack_requests_) stops.fill(0);
+    if (!stack_asked_) return;
+    if (stack_asked_again_) {
+        add_stack(*stack_asked_, {});
+        return;
+    }
+    stack_asked_again_ = true;
+    stack_asked_.reset();
+    follow_callstack();
+}
+
+void debugger_panel::add_stack(quint64 address, const QByteArray& bytes) {
     if (bytes.isEmpty() && stack_pages_.isEmpty()) emit log_message(tr("!! debugger: could not read the stack at %1, so the callers are not known").arg(hex64(address)));
     // a page that cannot be read is an empty one
     stack_pages_.insert(address, bytes.left(stack_page));
@@ -800,6 +831,7 @@ void debugger_panel::stack_frame_activated() {
     if (!item) return;
     bool ok = false;
     const auto address = item->data(1, Qt::UserRole).toULongLong(&ok);
+    for (auto page = stack_pages_.cbegin(); page != stack_pages_.cend(); ++page) variables_->add_memory(page.key(), page.value());
     variables_->select(item->data(0, role_level).toULongLong(), item->data(0, role_scope).toULongLong(), address);
     if (!ok || address == 0) return;
     show_code_at(address, item->data(3, Qt::UserRole).toULongLong());
@@ -845,7 +877,7 @@ void debugger_panel::on_memory_read_failed(quint64 address, quint32 status) {
         do_step(stepper_->on_memory(std::nullopt));
         return;
     }
-    if (variables_->take_failure(address, stack_requests_.contains(address) || memory_requests_.contains(address))) return;
+    if (variables_->take_failure(address, stack_waits_for(address) || memory_requests_.contains(address))) return;
     if (memory_requests_.remove(address)) {
         emit log_message(tr("!! debugger: cannot read %1 - not mapped?").arg(hex64(address)));
         return;

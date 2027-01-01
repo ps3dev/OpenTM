@@ -61,13 +61,8 @@ variables_panel::variables_panel(QWidget* parent) : QWidget(parent) {
     give_up_ = new QTimer(this);
     give_up_->setSingleShot(true);
     give_up_->setInterval(5000);
-    connect(give_up_, &QTimer::timeout, this, [this] {
-        for (auto& waiting : requests_) {
-            for (auto& r : waiting) r.stop = 0;   // it may still come, and is nobody else's
-        }
-        for (auto page : std::exchange(on_the_way_, {})) bad_pages_.insert(page);
-        refresh();
-    });
+    give_up_->setObjectName(QStringLiteral("variables_give_up"));
+    connect(give_up_, &QTimer::timeout, this, &variables_panel::give_up);
 
     connect(view_, &QTreeWidget::itemExpanded, this, [this](QTreeWidgetItem* item) {
         opened_.insert(key_of(item));
@@ -161,7 +156,6 @@ void variables_panel::forget() {
 void variables_panel::set_waiting() {
     registers_.reset();
     on_the_way_.clear();
-    give_up_->stop();
     is_new_stop_ = true;
     is_stale_    = false;
     ++stop_;
@@ -183,6 +177,7 @@ void variables_panel::show_frame(const dbgp::ppu_registers& registers, std::opti
     level_ = scope_ = 0;
     registers_   = registers;
     frame_size_  = frame_size;
+    asked_again_ = false;
     ++stop_;
     pages_.clear();
     bad_pages_.clear();
@@ -288,7 +283,6 @@ void variables_panel::refresh() {
         return;
     }
     is_stale_ = false;
-    give_up_->stop();
     if (!frame) {
         clear_rows();
         set_note(tr("The stack cannot be followed up to this function, so its variables are not known."));
@@ -323,13 +317,46 @@ void variables_panel::ask(quint64 address, quint32 length) {
     emit memory_requested(address, length);
 }
 
-bool variables_panel::take_memory(quint64 address, const QByteArray& bytes, bool others_wait) {
+// What an answer of this size is for. One that was given up is most likely lost, so its answer is only expected when
+// nobody else waits for one.
+std::optional<variables_panel::request> variables_panel::take_request(quint64 address, bool others_wait, quint32 size) {
     const auto it = requests_.find(address);
-    if (it == requests_.end()) return false;
-    const auto r = it->first();
-    if (static_cast<quint32>(bytes.size()) > r.length || (others_wait && static_cast<quint32>(bytes.size()) != r.length)) return false;
-    it->removeFirst();
+    if (it == requests_.end()) return std::nullopt;
+    auto r = std::find_if(it->begin(), it->end(), [&](const request& q) { return q.stop != 0 && size <= q.length && (!others_wait || size == q.length); });
+    if (r == it->end() && !others_wait) r = std::find_if(it->begin(), it->end(), [&](const request& q) { return q.stop == 0 && size <= q.length; });
+    if (r == it->end()) return std::nullopt;
+    const auto out = *r;
+    it->erase(r);
     if (it->isEmpty()) requests_.erase(it);
+    return out;
+}
+
+// An answer has not come. It may be lost, or taken for one of the stop before, so what is missing is asked for once more.
+void variables_panel::give_up() {
+    for (auto& waiting : requests_) {
+        for (auto& r : waiting) r.stop = 0;
+    }
+    if (on_the_way_.isEmpty()) return;
+    const auto missing = std::exchange(on_the_way_, {});
+    if (!asked_again_) {
+        asked_again_ = true;
+        wanted_      = missing;
+        fetch();
+        return;
+    }
+    bad_pages_.unite(missing);
+    refresh();
+}
+
+void variables_panel::add_memory(quint64 address, const QByteArray& bytes) {
+    if (!registers_) return;
+    for (qsizetype at = 0; at + page_size <= bytes.size(); at += page_size) pages_.insert(address + static_cast<quint64>(at), bytes.mid(at, page_size));
+}
+
+bool variables_panel::take_memory(quint64 address, const QByteArray& bytes, bool others_wait) {
+    const auto taken = take_request(address, others_wait, static_cast<quint32>(bytes.size()));
+    if (!taken) return false;
+    const auto r = *taken;
     if (r.stop != stop_) return true;   // too late
 
     for (quint32 at = 0; at < r.length; at += page_size) {
@@ -348,11 +375,10 @@ bool variables_panel::take_memory(quint64 address, const QByteArray& bytes, bool
 }
 
 bool variables_panel::take_failure(quint64 address, bool others_wait) {
-    const auto it = requests_.find(address);
-    if (it == requests_.end() || others_wait) return false;
-    const auto r = it->first();
-    it->removeFirst();
-    if (it->isEmpty()) requests_.erase(it);
+    if (others_wait) return false;
+    const auto taken = take_request(address, false, 0);
+    if (!taken) return false;
+    const auto r = *taken;
     if (r.stop != stop_) return true;
     if (r.length > page_size) {
         for (quint32 at = 0; at < r.length; at += page_size) ask(address + at, page_size);

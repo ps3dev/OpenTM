@@ -41,6 +41,8 @@ add_library(tm_core STATIC
     variable_rows.h
     source_lookup.cpp
     source_lookup.h
+    spu_programs.cpp
+    spu_programs.h
     line_step.cpp
     line_step.h
 )

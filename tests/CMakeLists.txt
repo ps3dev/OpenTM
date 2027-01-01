@@ -15,6 +15,7 @@ add_executable(tm_core_tests
     test_variable_rows.cpp
     test_call_frames.cpp
     test_source_lookup.cpp
+    test_spu_programs.cpp
     test_line_step.cpp
     test_tsmp_codec.cpp
     test_target_type.cpp

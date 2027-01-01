@@ -19,9 +19,11 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QDockWidget>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -881,6 +883,89 @@ TEST_CASE("where there is no source, the debugger offers the disassembly", "[deb
     CHECK(wait_for([&] { return !toggle->isEnabled(); }));
     text->raise();
     CHECK(wait_for([&] { return toggle->isEnabled(); }));
+}
+
+namespace {
+
+void write(const QString& path, const QByteArray& data) {
+    REQUIRE(QDir().mkpath(QFileInfo(path).path()));
+    QFile f(path);
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    REQUIRE(f.write(data) == data.size());
+}
+
+} // namespace
+
+TEST_CASE("sources are found where the program was compiled", "[debugger_window]") {
+    ensure_app();
+    const QTemporaryDir dir;
+    const auto sources = QDir(dir.path()).filePath(QStringLiteral("sources"));
+    const auto program = QDir(dir.path()).filePath(QStringLiteral("elsewhere/same-name.elf"));
+    for (const char* name : {"/one/part.cpp", "/two/part.cpp"}) {
+        QFile f(QStringLiteral(OPENTM_SOURCE_DIR "/tests/data/same-name") + name);
+        REQUIRE(f.open(QIODevice::ReadOnly));
+        write(sources + name, f.readAll());
+    }
+    // compiled in this folder: the name in the program keeps its length
+    QFile elf(QStringLiteral(OPENTM_SOURCE_DIR "/tests/data/same-name.elf"));
+    REQUIRE(elf.open(QIODevice::ReadOnly));
+    const auto there = QByteArray("/compiled/in/") + QByteArray(200, 'x');
+    REQUIRE(sources.toUtf8().size() <= there.size());
+    const auto data = elf.readAll().replace(there, sources.toUtf8().leftJustified(there.size(), '/'));
+    REQUIRE(data.size() == elf.size());
+    write(program, data);
+
+    debugger_window w({}, {});
+    w.show();
+    auto* panel  = w.findChild<debugger_panel*>();
+    auto* source = w.findChild<source_panel*>();
+    REQUIRE((panel && source));
+    REQUIRE(panel->load_symbols(program));
+    panel->on_threads_ready(0x1000500, {thread(0x1, 6)});
+    panel->on_thread_stopped(0x1, 0x10214, 0);
+    CHECK(source->file() == sources + "/one/part.cpp");
+    CHECK(source->view()->current_line() == 5);
+    CHECK(source->view()->toPlainText().contains("return other();"));
+    panel->on_thread_stopped(0x1, 0x10254, 0);
+    CHECK(source->file() == sources + "/two/part.cpp");
+    CHECK(source->view()->current_line() == 7);
+    CHECK(source->view()->toPlainText().contains("return 2;"));
+}
+
+TEST_CASE("sources that were moved are looked for near the program", "[debugger_window]") {
+    ensure_app();
+    const QTemporaryDir dir;
+    const auto program = QDir(dir.path()).filePath(QStringLiteral("game.elf"));
+    write(dir.path() + "/main.cpp", "beside");
+    write(dir.path() + "/source/part/draw.cpp", "below");
+    write(dir.path() + "/there/main.cpp", "where it was compiled");
+
+    source_panel panel;
+    const QString gone = QStringLiteral("/not/here/main.cpp"), deeper = QStringLiteral("/not/here/part/draw.cpp"), other = QStringLiteral("/nor/here/main.cpp");
+    panel.set_program(program, {gone, deeper}, {{gone, "main.cpp"}, {deeper, "part/draw.cpp"}});
+    REQUIRE(panel.show_line(gone, 1));
+    CHECK(panel.view()->toPlainText() == "beside");
+    REQUIRE(panel.show_line(deeper, 1));
+    CHECK(panel.view()->toPlainText() == "below");
+
+    // the folder it was compiled in goes first
+    const auto there = dir.path() + "/there/main.cpp";
+    panel.set_program(program, {there}, {{there, "main.cpp"}});
+    REQUIRE(panel.show_line(there, 1));
+    CHECK(panel.view()->toPlainText() == "where it was compiled");
+
+    // it could be either of the two
+    panel.set_program(program, {gone, other}, {{gone, "main.cpp"}, {other, "main.cpp"}});
+    CHECK_FALSE(panel.has(gone));
+    CHECK_FALSE(panel.has(other));
+
+    // given with its complete name, so there is nothing to go by
+    panel.set_program(program, {gone});
+    CHECK_FALSE(panel.has(gone));
+
+    // a program that does not say where it was compiled
+    panel.set_program(program, {"main.cpp"});
+    CHECK(panel.has("main.cpp"));
 }
 
 namespace {

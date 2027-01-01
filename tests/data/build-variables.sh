@@ -32,4 +32,15 @@ build names-signatures -O0 -gdwarf-4 -fdebug-types-section
 build callers-Og -Og -gdwarf-4
 build callers-O2 -O2 -gdwarf-5
 
+# Two files with the same name, each compiled in its own folder by its short name. The tests put a folder of their own
+# in the place of the long one, so that one must not get shorter.
+long="/compiled/in/$(printf 'x%.0s' {1..200})"
+parts=()
+for folder in one two; do
+    parts+=("$(mktemp --suffix=.o)")
+    (cd "same-name/$folder" && "${PS3DEV:?}/ppu/bin/ppu-g++" -O0 -gdwarf-4 -ffile-prefix-map="$PWD=$long/$folder" -c part.cpp -o "${parts[-1]}")
+done
+"${PS3DEV:?}/ppu/bin/ppu-g++" -nostdlib -nostartfiles -Wl,-e,start_here -Wl,-z,max-page-size=4096 "${parts[@]}" -o same-name.elf
+rm "${parts[@]}"
+
 build statics -O0 -gdwarf-4   # of two files; its .stop files are written by hand

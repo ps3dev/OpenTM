@@ -492,7 +492,7 @@ TEST_CASE("the event channel carries more than thread stops", "[dbgp]") {
                               0x62,0x75,0x69,0x6c,0x64,0x5c,0x73,0x70});
         const auto ev = parse_stop_event(r);
         REQUIRE(ev.has_value());
-        CHECK(ev->reason == event_spu_image);
+        CHECK(ev->reason == event_spu_thread);
         CHECK_FALSE(is_ppu_thread_stop(ev->reason));
         // the filename must never be reported as a thread or an address... whoops
         CHECK(ev->thread_id == 0);
@@ -599,4 +599,90 @@ TEST_CASE("the watchpoint request is the aligned address plus the mode", "[dbgp]
     using namespace opentm::tm_core::dbgp;
     CHECK(build_watchpoint_body(0x0004b13c, watch_write) == from_hex("000000000004b13e"));
     CHECK(build_watchpoint_body(0x0004b138, watch_off)   == from_hex("000000000004b13c"));
+}
+
+TEST_CASE("SPU thread groups, as a DEX console describes them", "[dbgp][spu]") {
+    using namespace opentm::tm_core::dbgp;
+    response r;
+
+    SECTION("a group") {
+        r.payload = from_hex("00000007 04010100 00000064 00000002 00010100 01010100 7061697200");
+        const auto g = parse_spu_group_info(r);
+        REQUIRE(g.has_value());
+        CHECK(g->state == spu_group_stopped);
+        CHECK(g->group_id == 0x04010100);
+        CHECK(g->priority == 100);
+        CHECK(g->name == "pair");
+        REQUIRE(g->threads.size() == 2);
+        CHECK(g->threads[1].thread_id == 0x01010100);
+        CHECK(g->threads[1].group_id == 0x04010100);
+
+        r.payload.resize(20);   // not all the threads it has
+        CHECK_FALSE(parse_spu_group_info(r).has_value());
+    }
+
+    SECTION("a thread") {
+        r.payload = from_hex("04010100 00010100 72756e2f776f726b65722e7370752e656c6600 776f726b657200");
+        const auto t = parse_spu_thread_info(r);
+        REQUIRE(t.has_value());
+        CHECK(t->thread_id == 0x00010100);
+        CHECK(t->file == "run/worker.spu.elf");
+        CHECK(t->name == "worker");
+
+        r.payload.resize(10);
+        CHECK(parse_spu_thread_info(r)->name.empty());
+        r.result_code = 0x80010005;
+        CHECK_FALSE(parse_spu_thread_info(r).has_value());
+    }
+
+    SECTION("where a thread has stopped") {
+        r.payload = from_hex("00000031 04010100 00010100 000002c4 00000200 0003ff90");
+        const auto ev = parse_stop_event(r);
+        REQUIRE(ev.has_value());
+        CHECK(is_spu_event(ev->reason));
+        CHECK_FALSE(is_ppu_thread_stop(ev->reason));
+        CHECK(ev->spu_group == 0x04010100);
+        CHECK(ev->spu_thread == 0x00010100);
+        CHECK(ev->address == 0x2c4);
+        CHECK(ev->stack_pointer == 0x3ff90);
+    }
+
+    SECTION("registers") {
+        CHECK(build_read_spu_registers_body(0x00030200) == from_hex("00030200 ffffffff ffffffff ffffffff ffffffff 0001 00000000 00000000 00000000 00000000"));
+
+        // r0 and the pc
+        r.payload = from_hex("00030200 00000001 00000001 00000000 00000000 00000000 00000000 00000000 00000000 0001 0001"
+                             "00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000"
+                             "ab000000 00000001 00000002 00000003 00000080");
+        auto regs = parse_spu_registers(r);
+        REQUIRE(regs.has_value());
+        CHECK(regs->thread_id == 0x00030200);
+        CHECK(regs->has_gpr(0));
+        CHECK_FALSE(regs->has_gpr(1));
+        CHECK(regs->gpr[0] == std::array<std::uint64_t, 2>{0xab00000000000001, 0x0000000200000003});
+        CHECK(regs->has_pc);
+        CHECK(regs->pc == 0x80);
+
+        // r81 is bit 17 of the third word; its value is cut off
+        r.payload = from_hex("00030200 00000000 00000000 00000000 00000000 00020000 00020000 00000000 00000000 0000 0000"
+                             "00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000"
+                             "ab000051 00000001 00000002 00000003");
+        CHECK(parse_spu_registers(r)->has_gpr(81));
+        CHECK_FALSE(parse_spu_registers(r)->has_pc);
+        r.payload.pop_back();
+        CHECK_FALSE(parse_spu_registers(r)->has_gpr(81));
+
+        r.result_code = 0xffffffff;   // while it runs
+        CHECK_FALSE(parse_spu_registers(r).has_value());
+    }
+
+    SECTION("local store") {
+        CHECK(build_read_spu_store_body(0x00010100, 0x2c0, 0x400) == from_hex("00010100 000002c0 00000400"));
+        r.payload = from_hex("00010100 000002c0 1800c183 00200000");
+        const auto block = parse_read_spu_store(r);
+        REQUIRE(block.has_value());
+        CHECK(block->thread_id == 0x00010100);
+        CHECK(block->address == 0x2c0);
+        CHECK(block->data == from_hex("1800c183 00200000"));
+    }
 }

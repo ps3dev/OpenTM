@@ -1155,6 +1155,16 @@ void debugger_window::wire_session() {
     connect(d, &debugger_panel::thread_list_refresh_requested, this, [this] {
         if (session_ && pid_ != 0) session_->refresh_threads(pid_);
     });
+    connect(d, &debugger_panel::spu_groups_requested,    s, &session_api::debug_refresh_spu_groups);
+    connect(d, &debugger_panel::spu_halt_requested,      s, &session_api::debug_halt_spu_group);
+    connect(d, &debugger_panel::spu_resume_requested,    s, &session_api::debug_resume_spu_group);
+    connect(d, &debugger_panel::spu_registers_requested, s, &session_api::debug_read_spu_registers);
+    connect(d, &debugger_panel::local_store_requested,   s, &session_api::debug_read_local_store);
+    connect(s, &session_api::debug_spu_groups_ready, d, [this, d](quint32 pid, const QList<opentm::tm_core::dbgp::spu_group_info>& groups) {
+        if (pid_ != 0 && pid == pid_) d->on_spu_groups_ready(groups);
+    });
+    connect(s, &session_api::debug_spu_registers_ready, d, &debugger_panel::on_spu_registers_ready);
+    connect(s, &session_api::debug_local_store_ready,   d, &debugger_panel::on_local_store_ready);
     connect(s, &session_api::session_invalidated,      d, &debugger_panel::on_session_invalidated);
     connect(s, &session_api::threads_ready, d, [this, d](std::uint32_t pid, const QList<opentm::tm_core::dbgp::ppu_thread_info>& threads) {
         if (pid_ != 0 && pid == pid_) d->on_threads_ready(pid, threads);

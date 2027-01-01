@@ -20,6 +20,10 @@ constexpr std::uint16_t kCatDbgp = 0x0200;
 constexpr std::uint32_t kReplySb = 0x02100000;
 // how long one instruction may take before the other threads run as well
 constexpr int kPassAloneMs = 500;
+// changes of SPU groups are reported together
+constexpr int kSpuChangesMs = 200;
+// an answer that has not come by then is lost
+constexpr int kSpuScanMs = 3000;
 // what the console puts in place of an instruction for a breakpoint
 const QByteArray kTrap = QByteArray::fromHex("7fe00008");
 
@@ -27,7 +31,12 @@ const QByteArray kTrap = QByteArray::fromHex("7fe00008");
 
 debug_controller::debug_controller(opentm::tm_core::tcp_connection* conn, session_controller* session, QObject* parent)
     : QObject(parent), connection_(conn), session_(session)
-{}
+{
+    // a program can start groups many times a second
+    spu_timer_.setSingleShot(true);
+    spu_timer_.setInterval(kSpuChangesMs);
+    connect(&spu_timer_, &QTimer::timeout, this, &debug_controller::refresh_spu_groups);
+}
 
 debug_controller::~debug_controller() = default;
 
@@ -122,6 +131,10 @@ void debug_controller::forget_state() {
     reported_events_.clear();
     spu_groups_.clear();
     spu_resume_owed_ = false;
+    spu_watched_ = false;
+    spu_scan_ = {};
+    spu_timer_.stop();
+    store_reads_.clear();
     watch_address_ = 0;
     watch_mode_ = 0;
     watch_hit_.reset();
@@ -500,10 +513,7 @@ void debug_controller::continue_all(const QList<quint64>& thread_ids) {
         spu_resume_owed_ = true;
         emit log_message(QStringLiteral("    -- waiting on the SPU group list to resume them"));
     }
-    for (auto group : spu_groups_) {
-        emit log_message(QStringLiteral("    <- continue SPU group 0x%1").arg(group, 0, 16));
-        send_dbgp(dbgshl::cmd::continue_spu_group, dbgp::build_spu_group_body(group), pending{kind::spu_resume, group, 0, 0});
-    }
+    for (auto group : spu_groups_) continue_spu_group(group);
 }
 
 void debug_controller::halt(QList<quint64> thread_ids) {
@@ -625,19 +635,131 @@ void debug_controller::on_memory_chunk(const opentm::tm_core::dbgp::response& r,
     if (--g.outstanding <= 0) finish_read_group(p.group);
 }
 
+void debug_controller::on_spu_event(const opentm::tm_core::dbgp::stop_event& ev) {
+    using namespace opentm::tm_core;
+    if (ev.spu_group == 0) return;
+    if (ev.reason == dbgp::event_spu_group_ended) {
+        spu_groups_.removeAll(ev.spu_group);   // it can be started again, and has to be continued again then
+    } else if (!spu_groups_.contains(ev.spu_group)) {
+        spu_groups_.append(ev.spu_group);
+        if (running_ && ev.reason != dbgp::event_spu_stopped) continue_spu_group(ev.spu_group);
+    }
+    spu_changed();
+}
+
+void debug_controller::continue_spu_group(quint32 group) {
+    using namespace opentm::tm_core;
+    emit log_message(QStringLiteral("    <- continue SPU group 0x%1").arg(group, 0, 16));
+    send_dbgp(dbgshl::cmd::continue_spu_group, dbgp::build_spu_group_body(group), pending{kind::spu_resume, group, 0, 0});
+}
+
+void debug_controller::resume_spu_group(quint32 group) { continue_spu_group(group); }
+
+void debug_controller::halt_spu_group(quint32 group) {
+    using namespace opentm::tm_core;
+    emit log_message(QStringLiteral("    <- halt SPU group 0x%1").arg(group, 0, 16));
+    send_dbgp(dbgshl::cmd::stop_spu_group, dbgp::build_spu_group_body(group), pending{kind::spu_halt, group, 0, 0});
+}
+
+void debug_controller::spu_changed() {
+    if (spu_watched_ && !spu_timer_.isActive()) spu_timer_.start();
+}
+
+void debug_controller::refresh_spu_groups() {
+    using namespace opentm::tm_core;
+    if (pid_ == 0) return;
+    spu_watched_ = true;
+    if (spu_scan_.id != 0 && spu_scan_.since.elapsed() < kSpuScanMs) {
+        spu_changed();   // once more afterwards, as that one may have missed something
+        return;
+    }
+    spu_scan_ = {};
+    const auto id = next_scan_++;
+    if (send_dbgp(dbgshl::cmd::get_thread_list, {}, pending{kind::spu_list, 0, 0, id}) == 0) return;
+    spu_scan_.id = id;
+    spu_scan_.outstanding = 1;
+    spu_scan_.since.start();
+}
+
+void debug_controller::on_spu_scan(const opentm::tm_core::dbgp::response& r, const pending& p) {
+    using namespace opentm::tm_core;
+    if (spu_scan_.id == 0 || spu_scan_.id != p.group) return;
+    auto& scan = spu_scan_;
+    if (p.what == kind::spu_list) {
+        const auto list = dbgp::parse_thread_list(r);
+        if (!list || r.result_code != 0) {
+            scan = {};
+            return;
+        }
+        for (auto group : list->spu_thread_group_ids) {
+            if (send_dbgp(dbgshl::cmd::get_spu_group_info, dbgp::build_spu_group_body(group), pending{kind::spu_group, group, 0, scan.id}) != 0) ++scan.outstanding;
+        }
+    } else if (p.what == kind::spu_group) {
+        // without an answer it has ended meanwhile
+        if (const auto info = dbgp::parse_spu_group_info(r)) {
+            scan.groups.append(*info);
+            for (const auto& t : info->threads) {
+                if (send_dbgp(dbgshl::cmd::get_spu_thread_info, dbgp::build_spu_thread_body(t.thread_id), pending{kind::spu_thread, 0, t.thread_id, scan.id}) != 0) ++scan.outstanding;
+            }
+        }
+    } else if (const auto info = dbgp::parse_spu_thread_info(r)) {
+        for (auto& group : scan.groups) {
+            for (auto& t : group.threads) {
+                if (t.thread_id == p.thread_id) t = *info;
+            }
+        }
+    }
+    if (--scan.outstanding > 0) return;
+    const auto groups = std::exchange(scan, {}).groups;
+    emit spu_groups_ready(pid_, groups);
+}
+
+void debug_controller::read_spu_registers(quint32 thread_id) {
+    using namespace opentm::tm_core;
+    send_dbgp(dbgshl::cmd::read_spu_registers, dbgp::build_read_spu_registers_body(thread_id), pending{kind::spu_registers, 0, thread_id, 0});
+}
+
+void debug_controller::read_local_store(quint32 thread_id, quint32 address, quint32 length) {
+    using namespace opentm::tm_core;
+    if (length == 0) return;
+    if (address >= dbgp::spu_store_size) {
+        emit local_store_ready(thread_id, address, {}, 0xffffffffu);
+        return;
+    }
+    const auto id = next_group_++;
+    store_reads_.insert(id, store_read{thread_id, address, std::min(length, dbgp::spu_store_size - address), {}});
+    if (!read_next_store_chunk(id)) store_reads_.remove(id);
+}
+
+// One after the other: the console loses answers when it is asked for a whole local store at once.
+bool debug_controller::read_next_store_chunk(std::uint32_t id) {
+    using namespace opentm::tm_core;
+    const auto& read = store_reads_[id];
+    const auto  done = static_cast<std::uint32_t>(read.data.size());
+    const auto  at   = read.address + done;
+    return send_dbgp(dbgshl::cmd::read_spu_local_store, dbgp::build_read_spu_store_body(read.thread_id, at, std::min(read.length - done, dbgp::spu_store_chunk)), pending{kind::spu_store, at, read.thread_id, id}) != 0;
+}
+
+void debug_controller::on_store_chunk(const opentm::tm_core::dbgp::response& r, const pending& p) {
+    using namespace opentm::tm_core;
+    const auto it = store_reads_.find(p.group);
+    if (it == store_reads_.end()) return;
+    const auto block = dbgp::parse_read_spu_store(r);
+    const bool got   = block && !block->data.empty();
+    if (got) it->data.append(reinterpret_cast<const char*>(block->data.data()), static_cast<qsizetype>(block->data.size()));
+    if (got && static_cast<std::uint32_t>(it->data.size()) < it->length && read_next_store_chunk(p.group)) return;
+    const auto read = store_reads_.take(p.group);
+    emit local_store_ready(read.thread_id, read.address, read.data, r.result_code);
+}
+
 void debug_controller::on_stop_event(const opentm::tm_core::dbgp::response& r) {
     using namespace opentm::tm_core;
     const auto ev = dbgp::parse_stop_event(r);
     if (!ev) return;
 
-    if (dbgp::is_spu_event(ev->reason) && ev->spu_group != 0) {
-        if (!spu_groups_.contains(ev->spu_group)) {
-            spu_groups_.append(ev->spu_group);
-            if (running_) {
-                emit log_message(QStringLiteral("    <- continue new SPU group 0x%1").arg(ev->spu_group, 0, 16));
-                send_dbgp(dbgshl::cmd::continue_spu_group, dbgp::build_spu_group_body(ev->spu_group), pending{kind::spu_resume, ev->spu_group, 0, 0});
-            }
-        }
+    if (dbgp::is_spu_event(ev->reason)) {
+        if (pid_ == 0 || r.process_id == pid_) on_spu_event(*ev);
+        return;
     }
 
     if (ev->reason == dbgp::event_process_created || ev->reason == dbgp::event_process_exit
@@ -793,6 +915,26 @@ void debug_controller::on_frame_received(opentm::tm_core::deci3_frame f) {
         break;
     case kind::spu_resume:
         emit log_message(r->result_code == 0 ? QStringLiteral("    >> SPU group 0x%1 running").arg(p.address, 0, 16) : QStringLiteral("    !! SPU group 0x%1 would not continue (0x%2)").arg(p.address, 0, 16).arg(r->result_code, 8, 16, QChar('0')));
+        spu_changed();
+        break;
+    case kind::spu_halt:
+        emit log_message(r->result_code == 0 ? QStringLiteral("    >> SPU group 0x%1 halted").arg(p.address, 0, 16) : QStringLiteral("    !! SPU group 0x%1 would not stop (0x%2)").arg(p.address, 0, 16).arg(r->result_code, 8, 16, QChar('0')));
+        spu_changed();
+        break;
+    case kind::spu_list:
+    case kind::spu_group:
+    case kind::spu_thread:
+        on_spu_scan(*r, p);
+        break;
+    case kind::spu_registers:
+        if (const auto regs = dbgp::parse_spu_registers(*r)) {
+            emit spu_registers_ready(static_cast<quint32>(p.thread_id), *regs);
+        } else {
+            emit spu_registers_ready(static_cast<quint32>(p.thread_id), {});
+        }
+        break;
+    case kind::spu_store:
+        on_store_chunk(*r, p);
         break;
     case kind::thread_list: {
         const auto list = dbgp::parse_thread_list(*r);
@@ -804,10 +946,7 @@ void debug_controller::on_frame_received(opentm::tm_core::deci3_frame f) {
             }
             if (spu_resume_owed_ && !spu_groups_.isEmpty()) {
                 spu_resume_owed_ = false;
-                for (auto group : spu_groups_) {
-                    emit log_message(QStringLiteral("    <- continue SPU group 0x%1 (deferred)").arg(group, 0, 16));
-                    send_dbgp(dbgshl::cmd::continue_spu_group, dbgp::build_spu_group_body(group), pending{kind::spu_resume, group, 0, 0});
-                }
+                for (auto group : spu_groups_) continue_spu_group(group);
             }
         }
         break;

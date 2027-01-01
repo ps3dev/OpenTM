@@ -5,12 +5,14 @@
 #include <tm_core/ppc_disasm.h>
 
 #include <QByteArray>
+#include <QElapsedTimer>
 #include <QHash>
 #include <QList>
 #include <QMetaType>
 #include <QObject>
 #include <QSet>
 #include <QString>
+#include <QTimer>
 
 #include <cstdint>
 #include <optional>
@@ -76,6 +78,13 @@ public slots:
     // others: threads that run meanwhile, as what is stepped over may wait for them
     void step_to_any(quint64 thread_id, QList<quint64> addresses, QList<quint64> others = {});
 
+    // SPU threads run and stop in groups. After the first call, spu_groups_ready comes whenever something changes.
+    void refresh_spu_groups();
+    void halt_spu_group(quint32 group);
+    void resume_spu_group(quint32 group);
+    void read_spu_registers(quint32 thread_id);
+    void read_local_store(quint32 thread_id, quint32 address, quint32 length);
+
     void on_frame_received(opentm::tm_core::deci3_frame f);
 
 signals:
@@ -92,6 +101,9 @@ signals:
     void running_changed(bool running);
     void halt_finished(quint32 status);
     void process_changed(quint32 pid);
+    void spu_groups_ready(quint32 pid, QList<opentm::tm_core::dbgp::spu_group_info> groups);
+    void spu_registers_ready(quint32 thread_id, opentm::tm_core::dbgp::spu_registers regs);   // empty while the group runs
+    void local_store_ready(quint32 thread_id, quint32 address, QByteArray data, quint32 status);   // data is shorter, or empty, if it cannot be read
     void process_ended(quint32 pid, bool killed, quint64 exit_code);
     void process_list_stale();   // some process was created or has ended
 
@@ -116,6 +128,12 @@ private:
         attach,
         thread_list,
         spu_resume,
+        spu_halt,
+        spu_list,
+        spu_group,
+        spu_thread,
+        spu_registers,
+        spu_store,
         resume,
         halt,
         step,
@@ -136,6 +154,27 @@ private:
         std::uint32_t last_status = 0;
         QHash<quint64, QByteArray> chunks;
     };
+
+    struct store_read {
+        std::uint32_t thread_id = 0;
+        std::uint32_t address   = 0;
+        std::uint32_t length    = 0;
+        QByteArray    data;       // so far
+    };
+    // one look at all groups and their threads
+    struct spu_scan {
+        std::uint32_t id = 0;   // 0 = none
+        int           outstanding = 0;
+        QElapsedTimer since;
+        QList<opentm::tm_core::dbgp::spu_group_info> groups;
+    };
+
+    void on_spu_event(const opentm::tm_core::dbgp::stop_event& ev);
+    void continue_spu_group(quint32 group);
+    void spu_changed();
+    void on_spu_scan(const opentm::tm_core::dbgp::response& r, const pending& p);
+    bool read_next_store_chunk(std::uint32_t id);
+    void on_store_chunk(const opentm::tm_core::dbgp::response& r, const pending& p);
 
     std::uint32_t send_dbgp(std::uint32_t cmd, const std::vector<std::byte>& body, const pending& p);
     void set_running(bool on);
@@ -175,6 +214,11 @@ private:
     QList<quint32>                   spu_groups_;
     // a resume issued before the group list came back still owes the SPUs.,
     bool                             spu_resume_owed_ = false;
+    bool                             spu_watched_ = false;   // somebody wants to know about the groups
+    spu_scan                         spu_scan_;
+    std::uint32_t                    next_scan_ = 1;
+    QTimer                           spu_timer_;
+    QHash<std::uint32_t, store_read> store_reads_;
     // step breakpoints are ours, not the users and they are cleared on the stop[
     QSet<quint64>                    step_breakpoints_;
 
@@ -213,3 +257,4 @@ private:
 } // namespace opentm::tm_ui
 
 Q_DECLARE_METATYPE(opentm::tm_core::dbgp::ppu_registers)
+Q_DECLARE_METATYPE(opentm::tm_core::dbgp::spu_registers)

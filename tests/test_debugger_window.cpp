@@ -1649,3 +1649,130 @@ TEST_CASE("the call stack is read as far as the callers go", "[debugger_window][
         CHECK(stack->topLevelItemCount() == 61);
     }
 }
+
+TEST_CASE("SPU threads are shown with their registers and local store", "[debugger_window][spu]") {
+    ensure_app();
+    stopped_program p("vectors-Og");
+    auto* d = p.panel;
+    auto* threads = p.w.findChild<QDockWidget*>(QStringLiteral("pane_threads"))->findChild<QTreeWidget*>();
+    auto* registers = p.w.findChild<QDockWidget*>(QStringLiteral("pane_registers"))->findChild<QTableWidget*>();
+    auto* memory = p.w.findChild<QDockWidget*>(QStringLiteral("pane_memory"));
+    auto* halt = p.w.findChild<QPushButton*>(QStringLiteral("spu_group_button"));
+    REQUIRE((threads && registers && memory && halt));
+    auto* bytes = memory->findChild<QTreeWidget*>();
+    auto* of    = memory->findChild<QComboBox*>();
+    REQUIRE((bytes && of));
+
+    QList<quint32> halted, resumed, read;
+    QList<std::pair<quint32, quint32>> stores;
+    int lists = 0;
+    QObject::connect(d, &debugger_panel::spu_halt_requested, [&](quint32 g) { halted << g; });
+    QObject::connect(d, &debugger_panel::spu_resume_requested, [&](quint32 g) { resumed << g; });
+    QObject::connect(d, &debugger_panel::spu_registers_requested, [&](quint32 t) { read << t; });
+    QObject::connect(d, &debugger_panel::local_store_requested, [&](quint32 t, quint32 a, quint32) { stores << std::pair(t, a); });
+    QObject::connect(d, &debugger_panel::spu_groups_requested, [&] { ++lists; });
+
+    p.stop("leaf");
+    d->on_threads_ready(0, {thread(1, 6)});
+    p.send_registers();
+    p.answer_all();
+    CHECK(lists == 1);
+    CHECK(threads->topLevelItemCount() == 1);
+    CHECK(halt->isHidden());
+    CHECK(of->isHidden());
+    CHECK(registers->item(0, 0)->text() != "r0");
+    const int ppu_rows = registers->rowCount();
+
+    opentm::tm_core::dbgp::spu_group_info group{0x04010100, 2, 100, "pair", {{0x10100, 0x04010100, "run/worker.spu.elf", "worker"}, {0x1010100, 0x04010100, "", ""}}};
+    d->on_spu_groups_ready({group});
+    REQUIRE(threads->topLevelItemCount() == 2);
+    CHECK(threads->currentItem() == threads->topLevelItem(0));
+    REQUIRE(threads->topLevelItem(1)->childCount() == 2);
+    CHECK(threads->topLevelItem(1)->text(2) == "pair");
+    const auto worker = [&] { return threads->topLevelItem(1)->child(0); };
+    CHECK(worker()->text(0).toUInt(nullptr, 0) == 0x10100);
+    CHECK(worker()->text(1) == "running");
+    CHECK(worker()->text(2) == "worker");
+    CHECK_FALSE(of->isHidden());
+
+    // it runs, so there is only its local store
+    threads->setCurrentItem(worker());
+    CHECK(read.isEmpty());
+    CHECK(registers->rowCount() == 0);
+    CHECK(stores == QList<std::pair<quint32, quint32>>{{0x10100, 0}});
+    d->on_local_store_ready(0x10100, 0x100, QByteArray(16, 'x'), 0);   // not what was asked for
+    CHECK(bytes->topLevelItemCount() == 0);
+    d->on_local_store_ready(0x10100, 0, QByteArray::fromHex("1800c183"), 0);
+    REQUIRE(bytes->topLevelItemCount() == 1);
+    CHECK(bytes->topLevelItem(0)->text(0) == "0x00000000");
+    CHECK(bytes->topLevelItem(0)->text(1).startsWith("18 00 c1 83"));
+    CHECK_FALSE(halt->isHidden());
+    CHECK(halt->text() == "Halt SPU Group");
+    halt->click();
+    CHECK(halted == QList<quint32>{0x04010100});
+
+    group.state = 7;
+    d->on_spu_groups_ready({group});
+    CHECK(read == QList<quint32>{0x10100});
+    CHECK(threads->currentItem() == worker());
+    CHECK(halt->text() == "Resume SPU Group");
+    opentm::tm_core::dbgp::spu_registers regs;
+    regs.thread_id = 0x10100;
+    regs.has_pc    = true;
+    regs.pc        = 0x2f4;
+    regs.gpr_mask  = {0xffffffffu, 0xffffffffu, 0xffffffffu, 0x7fffffffu};
+    regs.gpr[3]    = {0x3f80000040000000, 0xc040000000000001};
+    d->on_spu_registers_ready(0x1010100, regs);   // of another one
+    CHECK(registers->rowCount() == 0);
+    d->on_spu_registers_ready(0x10100, regs);
+    REQUIRE(registers->rowCount() == 129);
+    CHECK(registers->item(0, 1)->text() == "000002f4");
+    CHECK(registers->item(4, 0)->text() == "r3");
+    CHECK(registers->item(4, 1)->text() == "3f800000 40000000 c0400000 00000001");
+    CHECK(registers->item(4, 1)->toolTip().contains("1, 2, -3, "));
+    CHECK(registers->item(128, 1)->text() == "not available");
+
+    // the PPU thread is read again meanwhile, which takes nothing away
+    d->on_threads_ready(0, {thread(1, 6)});
+    p.send_registers();
+    p.answer_all();
+    CHECK(registers->rowCount() == 129);
+    CHECK(threads->currentItem() == worker());
+    CHECK(p.value("sum") == "{1.5, 2.25, 1.5, 104.5}");
+    halt->click();
+    CHECK(resumed == QList<quint32>{0x04010100});
+
+    // the row of the group itself, and the PPU thread again
+    threads->setCurrentItem(threads->topLevelItem(1));
+    CHECK(registers->rowCount() == ppu_rows);
+    CHECK_FALSE(halt->isHidden());
+    CHECK(of->currentIndex() == 0);
+    d->on_spu_groups_ready({group});
+    CHECK(threads->currentItem() == threads->topLevelItem(1));
+    threads->setCurrentItem(threads->topLevelItem(0));
+    CHECK(halt->isHidden());
+
+    // it ends while it is selected
+    threads->setCurrentItem(worker());
+    CHECK(registers->rowCount() == 0);
+    d->on_spu_groups_ready({});
+    CHECK(threads->topLevelItemCount() == 1);
+    CHECK(threads->currentItem() == threads->topLevelItem(0));
+    CHECK(registers->rowCount() == ppu_rows);
+    CHECK(halt->isHidden());
+    CHECK(of->isHidden());
+    CHECK(bytes->topLevelItemCount() == 0);
+
+    // a stop of the PPU is shown, whatever was selected
+    d->on_spu_groups_ready({group});
+    threads->setCurrentItem(worker());
+    p.stop_again();
+    d->on_threads_ready(0, {thread(1, 6)});
+    CHECK(registers->rowCount() == ppu_rows);
+    CHECK(threads->currentItem() == threads->topLevelItem(0));
+    CHECK(threads->topLevelItemCount() == 2);
+
+    d->on_session_invalidated();
+    CHECK(threads->topLevelItemCount() == 0);
+    CHECK(registers->rowCount() == 0);
+}

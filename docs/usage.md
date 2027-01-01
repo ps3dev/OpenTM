@@ -32,6 +32,8 @@ The Callstack pane has up to 255 callers. Select an entry in the Callstack pane 
 
 The View menu shows and hides the panes of the debugger. Registers and Disassembly are hidden at first, and Reset Layout goes back to that. Registers also has the vector registers, v0 to v31, as four words each; the tooltip has them as floats. Where the program stops at a place without a source file, the Source pane says so and has a button for the disassembly.
 
+The Threads pane also has the SPU thread groups of the program, with their threads. For a selected SPU thread the Registers pane shows the pc and r0 to r127, and the Memory pane its local store; the list beside the address switches between the local stores and the main memory. The registers can only be read while the thread is stopped. SPU threads stop and run as a group, with the button below the threads: Halt in the toolbar only stops the PPU threads, while Resume continues everything. Call stack, variables and source are still those of the PPU thread, and there are no breakpoints in SPU programs yet.
+
 The debugger can load a program or pick a running one from the command line:
 
 ```sh

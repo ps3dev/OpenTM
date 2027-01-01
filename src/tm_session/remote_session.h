@@ -101,6 +101,11 @@ public:
     void debug_halt(QList<quint64> thread_ids) override;
     void debug_step_to(quint64 thread_id, QList<quint64> addresses, QList<quint64> others) override;
     void debug_set_process(std::uint32_t pid) override;
+    void debug_refresh_spu_groups() override;
+    void debug_halt_spu_group(quint32 group) override;
+    void debug_resume_spu_group(quint32 group) override;
+    void debug_read_spu_registers(quint32 thread_id) override;
+    void debug_read_local_store(quint32 thread_id, quint32 address, quint32 length) override;
 
 signals:
     void server_lost(QString reason);

@@ -115,6 +115,11 @@ public:
     void debug_halt(QList<quint64> ids) override                 { debug_.halt(std::move(ids)); }
     void debug_step_to(quint64 tid, QList<quint64> a, QList<quint64> others) override { debug_.step_to_any(tid, std::move(a), std::move(others)); }
     void debug_set_process(std::uint32_t pid) override           { debug_.set_process(pid); }
+    void debug_refresh_spu_groups() override                     { debug_.refresh_spu_groups(); }
+    void debug_halt_spu_group(quint32 group) override            { debug_.halt_spu_group(group); }
+    void debug_resume_spu_group(quint32 group) override          { debug_.resume_spu_group(group); }
+    void debug_read_spu_registers(quint32 tid) override          { debug_.read_spu_registers(tid); }
+    void debug_read_local_store(quint32 tid, quint32 a, quint32 n) override { debug_.read_local_store(tid, a, n); }
 
     opentm::tm_core::tcp_connection* connection() { return &conn_; }
     session_controller*              session()    { return &session_; }

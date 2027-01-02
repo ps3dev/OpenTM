@@ -12,6 +12,7 @@ add_executable(tm_core_tests
     test_dwarf_line.cpp
     recorded_stop.h
     test_debug_info.cpp
+    test_std_types.cpp
     test_variable_rows.cpp
     test_call_frames.cpp
     test_source_lookup.cpp

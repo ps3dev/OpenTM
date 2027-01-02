@@ -1,5 +1,7 @@
 #include "variable_rows.h"
 
+#include "std_types.h"
+
 #include <algorithm>
 #include <bit>
 #include <cstdio>
@@ -16,6 +18,7 @@ constexpr std::uint64_t largest_summary = 256;       // in bytes, for the text o
 constexpr std::size_t   longest_summary = 100;
 constexpr std::size_t   longest_text    = 200;
 constexpr int           max_depth       = 32;
+constexpr std::uint64_t largest_content = 0x100000000;   // in bytes, of a string or a vector: more than the console has
 
 using state = variable_row::state;
 
@@ -311,6 +314,7 @@ struct maker {
         case state::optimized_out: return "<optimized out>";
         case state::not_available: return "<not available>";
         case state::not_readable:  return "<not readable>";
+        case state::not_valid:     return "<not valid>";
         }
         return "";
     }
@@ -326,6 +330,9 @@ struct maker {
             return value_text(t.target, target, hex, 0, inner, depth + 1);
         }
         if (t.kind == type_kind::array && done < std::max<std::size_t>(t.dimensions.size(), 1)) return array_text(t, p, hex, done, inner, depth);
+        if (t.kind == type_kind::structure) {
+            if (const auto known = std_type_of(info, id)) return std_text(*known, p, hex, inner, depth);
+        }
         if (t.kind == type_kind::structure) return structure_text(t, p, hex, inner, depth);
         return scalar_text(t, p, hex);
     }
@@ -380,6 +387,120 @@ struct maker {
         return value_text(t.target, p, hex, 0, true, depth + 1);
     }
 
+    struct content_of_std {
+        state         what = state::known;
+        std::uint64_t address = 0, count = 0;
+    };
+
+    // Where the characters or elements are, if the fields fit together: a variable has any values before its constructor has run.
+    content_of_std find_content(const std_type& s, const place& p) const {
+        content_of_std out;
+        const auto field = [&](const std_type::field& f) -> std::uint64_t {
+            const auto found = read(p, f.offset, f.size);
+            if (found.what != state::known && out.what == state::known) out.what = found.what;
+            return found.what == state::known ? big_endian(found.bytes) : 0;
+        };
+        const auto check = [&out](bool is_valid) {
+            if (out.what == state::known && !is_valid) out.what = state::not_valid;
+            return out;
+        };
+        switch (s.kind) {
+        case std_type::kinds::string: {
+            out.address = field(s.begin);
+            out.count   = field(s.end);
+            if (out.what != state::known) return out;
+            auto capacity = s.local_size;
+            if (!p.address) capacity = std::max(capacity, out.count);   // in registers, which do not tell where a short one is
+            else if (out.address != *p.address + s.local) capacity = field(s.capacity);
+            return check(out.address != 0 && out.count <= capacity && capacity < largest_content);
+        }
+        case std_type::kinds::shared_string: {
+            out.address = field(s.begin);
+            if (out.what != state::known) return out;
+            // the length, the capacity and a counter are in front of the characters
+            const auto w = s.begin.size;
+            if (out.address < 3 * w) return check(false);
+            place header;
+            header.address = out.address - 3 * w;
+            const auto found = read(header, 0, 2 * w);
+            if (found.what != state::known) return {found.what};
+            const std::span<const std::byte> bytes(found.bytes);
+            out.count = big_endian(bytes.first(static_cast<std::size_t>(w)));
+            const auto capacity = big_endian(bytes.subspan(static_cast<std::size_t>(w)));
+            return check(out.count <= capacity && capacity < largest_content);
+        }
+        case std_type::kinds::vector: {
+            out.address = field(s.begin);
+            const auto end = field(s.end), limit = field(s.capacity);
+            out.count = (end - out.address) / s.step;
+            return check(out.address <= end && end <= limit && limit - out.address < largest_content && (end - out.address) % s.step == 0 && (limit - out.address) % s.step == 0 && (out.address != 0 || limit == 0));
+        }
+        case std_type::kinds::bit_vector: {
+            out.address = field(s.begin);
+            const auto end = field(s.end), limit = field(s.capacity);
+            const auto first = field(s.begin_bit), last = field(s.end_bit), bits = 8 * s.step;
+            out.count = (end - out.address) / s.step * bits + last;
+            return check(out.address <= end && end <= limit && limit - out.address < largest_content && (end - out.address) % s.step == 0 && first == 0 && last < bits && (last == 0 || end < limit)
+                         && (out.address != 0 || limit == 0));
+        }
+        case std_type::kinds::array:
+            break;
+        }
+        return out;
+    }
+
+    // a vector as the array it has
+    static debug_type elements_of(const std_type& s, std::uint64_t count) {
+        debug_type t;
+        t.kind       = type_kind::array;
+        t.target     = s.element;
+        t.size       = s.step * count;
+        t.dimensions = {count};
+        t.is_vector  = true;   // bytes are numbers, and a zero does not end them
+        return t;
+    }
+
+    text bit_text(const std_type& s, const place& words, std::uint64_t i, bool hex) const {
+        const auto bits  = 8 * s.step;
+        const auto found = read(words, i / bits * s.step, s.step);
+        if (found.what != state::known) return {found.what, {}};
+        const bool on = (big_endian(found.bytes) >> (i % bits)) & 1;   // the first one is the lowest
+        return {state::known, hex ? (on ? "0x1" : "0x0") : (on ? "true" : "false")};
+    }
+
+    text std_text(const std_type& s, const place& p, bool hex, bool inner, int depth) const {
+        if (s.kind == std_type::kinds::array) {
+            return s.element == 0 ? text{state::known, "{}"} : value_text(s.element, part_of(p, s.begin.offset, s.begin.size), hex, 0, inner, depth + 1);
+        }
+        const auto at = find_content(s, p);
+        if (at.what != state::known) return {at.what, {}};
+        place content;
+        content.address = at.address;
+        if (s.kind == std_type::kinds::string || s.kind == std_type::kinds::shared_string) {
+            const auto n     = std::min<std::uint64_t>(at.count, longest_text);
+            const auto found = read(content, 0, n);
+            if (found.what != state::known) return {found.what, {}};
+            std::string out = "\"";
+            for (const auto b : found.bytes) add_character(out, std::to_integer<unsigned char>(b), '"');
+            return {state::known, out + (n < at.count ? "\"..." : "\"")};
+        }
+        const auto size = "size " + std::to_string(at.count);
+        if (at.count == 0) return {state::known, size};
+        if (inner) return {state::known, size + " {...}"};
+        if (s.kind == std_type::kinds::vector) {
+            const auto all = array_text(elements_of(s, at.count), content, hex, 0, false, depth);
+            return {state::known, size + ' ' + (all.what == state::known ? all.value : word_for(all.what))};
+        }
+        std::string out = size + " {";
+        for (std::uint64_t i = 0; i < at.count; ++i) {
+            if (i != 0) out += ", ";
+            if (out.size() > longest_summary) { out += "..."; break; }
+            const auto v = bit_text(s, content, i, hex);
+            out += v.what == state::known ? v.value : word_for(v.what);
+        }
+        return {state::known, out + "}"};
+    }
+
     place follow(const debug_type& pointer, const place& p) const {
         const auto found = read(p, 0, std::min<std::uint64_t>(pointer.size, 8));
         place out;
@@ -427,7 +548,11 @@ struct maker {
     void fill(variable_row& r, type_id id, const place& p, std::size_t done, bool hex, int depth) const {
         const auto& t = info.type(id);
         r.is_number = t.kind == type_kind::signed_integer || t.kind == type_kind::unsigned_integer || t.kind == type_kind::character || t.kind == type_kind::enumeration || t.kind == type_kind::structure || t.kind == type_kind::array || t.kind == type_kind::boolean || t.kind == type_kind::floating || t.kind == type_kind::pointer || t.kind == type_kind::reference;
-        if (r.what != state::known || depth > max_depth) return;
+        if (depth > max_depth) return;
+        if (t.kind == type_kind::structure && p.what == state::known) {
+            if (const auto known = std_type_of(info, id)) return fill_std(r, *known, t, p, hex, depth);
+        }
+        if (r.what != state::known) return;
         switch (t.kind) {
         case type_kind::reference: {
             const auto to = follow(t, p);
@@ -441,7 +566,7 @@ struct maker {
             if (target.size == 0 || target.kind == type_kind::none || target.kind == type_kind::function || target.kind == type_kind::unknown) return;
             r.can_open = true;
             if (!is_open(r.key)) return;
-            if (target.kind == type_kind::structure) add_members(r, target, to, hex, depth + 1);
+            if (target.kind == type_kind::structure && !std_type_of(info, t.target)) add_members(r, target, to, hex, depth + 1);
             else add_value(r.children, r.key, "*" + r.name, t.target, to, hex, depth + 1);
             return;
         }
@@ -458,6 +583,43 @@ struct maker {
         default:
             return;
         }
+    }
+
+    // what it contains, and then its own members
+    void fill_std(variable_row& r, const std_type& s, const debug_type& t, const place& p, bool hex, int depth) const {
+        r.can_open = true;
+        if (!is_open(r.key)) return;
+        if (s.kind == std_type::kinds::array) {
+            const auto& elements = info.type(s.element);
+            if (s.element != 0) add_elements(r, s.element, elements, part_of(p, s.begin.offset, s.begin.size), 0, hex, depth + 1);
+        } else if (const auto at = find_content(s, p); at.what == state::known) {
+            place content;
+            content.address = at.address;
+            if (s.kind == std_type::kinds::vector) {
+                add_elements(r, s.element, elements_of(s, at.count), content, 0, hex, depth + 1);
+            } else if (s.kind == std_type::kinds::bit_vector) {
+                in_groups(r, at.count, hex, [&](variable_row& to, std::uint64_t first, std::uint64_t end, bool hex_there) {
+                    for (auto i = first; i < end; ++i) {
+                        add(to.children, to.key, "[" + std::to_string(i) + "]", "bool", {});
+                        auto& row = to.children.back();
+                        const auto v = bit_text(s, content, i, is_hex(row.key, hex_there));
+                        row.what      = v.what;
+                        row.value     = v.value;
+                        row.is_number = true;
+                    }
+                });
+            } else {
+                add(r.children, r.key, "length", "size_t", {});
+                auto& row = r.children.back();
+                row.value     = integer_text({}, at.count, 64, is_hex(row.key, hex));
+                row.is_number = true;
+            }
+        }
+        add(r.children, r.key, "(raw)", t.name, structure_text(t, p, is_hex(r.key + "/(raw)", hex), false, depth + 1));
+        auto& raw = r.children.back();
+        raw.can_open  = true;
+        raw.is_number = true;
+        if (is_open(raw.key)) add_members(raw, t, p, is_hex(raw.key, hex), depth + 1);
     }
 
     void add_members(variable_row& r, const debug_type& t, const place& p, bool hex, int depth) const {
@@ -481,19 +643,24 @@ struct maker {
 
     void add_elements(variable_row& r, type_id id, const debug_type& t, const place& p, std::size_t done, bool hex, int depth) const {
         const auto s = shape_of(t, done);
-        if (s.count <= elements_in_a_row) {
-            add_range(r, id, t, s, p, 0, s.count, done, hex, depth);
+        in_groups(r, s.count, hex, [&](variable_row& to, std::uint64_t first, std::uint64_t end, bool hex_there) { add_range(to, id, t, s, p, first, end, done, hex_there, depth); });
+    }
+
+    // calls add_some(row, first, end, hex) for the elements that are shown
+    template <typename F> void in_groups(variable_row& r, std::uint64_t count, bool hex, const F& add_some) const {
+        if (count <= elements_in_a_row) {
+            add_some(r, 0, count, hex);
             return;
         }
         // not all of them at once, and the size can be nonsense
         constexpr std::uint64_t most_rows = 1000;
-        for (std::uint64_t first = 0; first < s.count && first / elements_in_a_row < most_rows; first += elements_in_a_row) {
-            const auto end = std::min(first + elements_in_a_row, s.count);
+        for (std::uint64_t first = 0; first < count && first / elements_in_a_row < most_rows; first += elements_in_a_row) {
+            const auto end = std::min(first + elements_in_a_row, count);
             add(r.children, r.key, "[" + std::to_string(first) + " - " + std::to_string(end - 1) + "]", {}, {});
             auto& row = r.children.back();
             row.can_open  = true;
             row.is_number = true;
-            if (is_open(row.key)) add_range(row, id, t, s, p, first, end, done, is_hex(row.key, hex), depth);
+            if (is_open(row.key)) add_some(row, first, end, is_hex(row.key, hex));
         }
     }
 

@@ -1070,6 +1070,7 @@ debug_type debug_info::read_type(type_id id, int depth) const {
     default:
         if (!is_structure(e->tag)) break;
         t.kind = type_kind::structure;
+        t.structure_name = name_of(*e);
         t.is_incomplete = e->find(DW_AT_declaration) != nullptr;
         children(*e, [&](const entry& c) {
             const bool is_static = c.tag == DW_TAG_variable || (c.tag == DW_TAG_member && c.find(DW_AT_external) && c.find(DW_AT_declaration));

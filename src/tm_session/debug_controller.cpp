@@ -677,7 +677,7 @@ void debug_controller::refresh_spu_groups() {
     using namespace opentm::tm_core;
     if (pid_ == 0) return;
     spu_watched_ = true;
-    if (spu_scan_.id != 0 && spu_scan_.since.elapsed() < kSpuScanMs) {
+    if (spu_scan_.id != 0) {   // its timer ends it, whatever is lost
         spu_changed();   // once more afterwards, as that one may have missed something
         return;
     }
@@ -692,7 +692,6 @@ void debug_controller::scan_spu_groups(int tries) {
     spu_scan_.id = id;
     spu_scan_.tries = tries;
     spu_scan_.outstanding = 1;
-    spu_scan_.since.start();
     // an answer can get lost
     QTimer::singleShot(kSpuScanMs, this, [this, id] {
         if (spu_scan_.id != id) return;

@@ -11,6 +11,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 
+#include <algorithm>
 #include <functional>
 #include <map>
 #include <set>
@@ -50,6 +51,17 @@ struct fake_console {
     std::vector<std::size_t> continued;               // how many threads each time
     std::vector<std::byte> rx;
     int requests = 0;
+    struct spu_group { std::uint32_t state = 7; std::vector<std::uint32_t> threads; };
+    std::map<std::uint32_t, spu_group> spu;
+    std::vector<std::uint32_t> spu_continued, store_lengths;
+    bool store_answers = true;
+    int lost = 0;                                     // how many answers about SPU threads do not come
+
+    void spu_event(std::uint32_t reason, std::uint32_t group, std::uint32_t thread = 0) {
+        std::vector<std::byte> b;
+        for (std::uint32_t x : {reason, group, thread, 0x80u, 0u, 0u}) put(b, x, 4);
+        send(cmd::stop_event, 0, b);
+    }
 
     static constexpr std::uint16_t echo = 0x7777;     // a category that only this test knows
 
@@ -113,6 +125,44 @@ struct fake_console {
             continued.push_back(body.size() / 8);
             for (std::size_t i = 0; i < body.size(); i += 8) run(get(body, i, 8), body.size() == 8);
             return;
+        case cmd::get_thread_list:
+            for (auto n : {std::size_t{1}, spu.size()}) put(reply, n, 4);
+            put(reply, 0x1000099, 8);
+            for (const auto& [group, g] : spu) put(reply, group, 4);
+            return send(command, id, reply);
+        case cmd::get_spu_group_info: {
+            const auto group = static_cast<std::uint32_t>(get(body, 0, 4));
+            if (!spu.contains(group)) return send(command, id, reply, 0x80010005u);
+            put(reply, spu[group].state, 4); put(reply, group, 4); put(reply, 100, 4); put(reply, spu[group].threads.size(), 4);
+            for (auto t : spu[group].threads) put(reply, t, 4);
+            for (char c : {'p', 'a', 'i', 'r', '\0'}) reply.push_back(static_cast<std::byte>(c));
+            return send(command, id, reply);
+        }
+        case cmd::get_spu_thread_info:
+            if (lost > 0) { --lost; return; }
+            put(reply, 0x04010100, 4); put(reply, get(body, 0, 4), 4);
+            for (char c : {'a', '.', 'e', 'l', 'f', '\0', 'w', '\0'}) reply.push_back(static_cast<std::byte>(c));
+            return send(command, id, reply);
+        case cmd::continue_spu_group:
+            spu_continued.push_back(static_cast<std::uint32_t>(get(body, 0, 4)));
+            spu[spu_continued.back()].state = 2;
+            return send(command, id, body);
+        case cmd::stop_spu_group: {
+            const auto group = static_cast<std::uint32_t>(get(body, 0, 4));
+            spu[group].state = 7;
+            send(command, id, body);
+            for (auto t : spu[group].threads) spu_event(core::dbgp::event_spu_stopped, group, t);
+            return;
+        }
+        case cmd::read_spu_local_store: {
+            const auto address = get(body, 4, 4), length = get(body, 8, 4);
+            store_lengths.push_back(static_cast<std::uint32_t>(length));
+            if (!store_answers) return;
+            if (address + length > 0x40000) return send(command, id, reply, 0xffffffffu);
+            reply.assign(body.begin(), body.begin() + 8);
+            for (auto a = address; a < address + length; ++a) put(reply, a / 0x100, 1);
+            return send(command, id, reply);
+        }
         default:
             return send(command, id, reply);
         }
@@ -375,4 +425,168 @@ TEST_CASE("going on from the watchpoint gets past it and keeps it", "[debug_cont
         CHECK(b.ps3.breakpoints == std::set<std::uint64_t>{0x1010});
     }
     CHECK(b.ps3.watch != 0);
+}
+
+TEST_CASE("SPU groups are listed with their threads, and again when something changes", "[debug][spu]") {
+    bench b;
+    b.ps3.spu[0x04010100] = {7, {0x00010100, 0x01010100}};
+    QList<core::dbgp::spu_group_info> groups;
+    int lists = 0;
+    QObject::connect(&b.dbg, &debug_controller::spu_groups_ready, [&](quint32, const auto& now) { groups = now; ++lists; });
+
+    // nobody has asked for them yet
+    b.dbg.set_process(0x1010200);
+    b.ps3.spu_event(core::dbgp::event_spu_stopped, 0x04010100, 0x00010100);
+    b.until([] { return false; }, 300);
+    CHECK(lists == 0);
+
+    b.dbg.refresh_spu_groups();
+    REQUIRE(b.until([&] { return lists == 1; }));
+    REQUIRE(groups.size() == 1);
+    CHECK(groups[0].name == "pair");
+    CHECK(groups[0].state == core::dbgp::spu_group_stopped);
+    REQUIRE(groups[0].threads.size() == 2);
+    CHECK(groups[0].threads[1].thread_id == 0x01010100);
+    CHECK(groups[0].threads[1].file == "a.elf");
+    CHECK(groups[0].threads[1].name == "w");
+
+    b.dbg.resume_spu_group(0x04010100);
+    REQUIRE(b.until([&] { return lists == 2; }));
+    CHECK(groups[0].state == core::dbgp::spu_group_running);
+    b.dbg.halt_spu_group(0x04010100);   // an answer and an event for each thread, but one list
+    REQUIRE(b.until([&] { return lists == 3; }));
+    CHECK(groups[0].state == core::dbgp::spu_group_stopped);
+    b.until([] { return false; }, 400);
+    CHECK(lists <= 4);
+
+    b.ps3.spu.clear();
+    lists = 0;
+    b.ps3.spu_event(core::dbgp::event_spu_group_ended, 0x04010100);
+    REQUIRE(b.until([&] { return lists == 1; }));
+    CHECK(groups.isEmpty());
+}
+
+TEST_CASE("an SPU group with the number of one that is gone is continued as well", "[debug][spu]") {
+    bench b;
+    b.dbg.set_process(0x1010200);
+    b.dbg.resume({bench::main});
+    b.settle();
+    REQUIRE(b.dbg.is_running());
+    b.ps3.spu_continued.clear();
+
+    b.ps3.spu_event(core::dbgp::event_spu_at_start, 0x04010100, 0x00010100);
+    b.settle();
+    CHECK(b.ps3.spu_continued == std::vector<std::uint32_t>{0x04010100});
+
+    // stopped by the user: that is no reason to continue it
+    b.ps3.spu_event(core::dbgp::event_spu_stopped, 0x04010100, 0x00010100);
+    b.ps3.spu_event(core::dbgp::event_spu_stopped, 0x04010200, 0x00010200);
+    b.settle();
+    CHECK(b.ps3.spu_continued.size() == 1);
+
+    b.ps3.spu_event(core::dbgp::event_spu_group_ended, 0x04010100);
+    b.ps3.spu_event(core::dbgp::event_spu_at_start, 0x04010100, 0x00010100);
+    b.settle();
+    CHECK(b.ps3.spu_continued == std::vector<std::uint32_t>{0x04010100, 0x04010100});
+}
+
+TEST_CASE("an SPU group is continued once when it starts, also if it was known before", "[debug][spu]") {
+    bench b;
+    b.dbg.set_process(0x1010200);
+    b.ps3.spu[0x04010100] = {core::dbgp::spu_group_idle, {0x00010100, 0x01010100}};
+    b.dbg.resume({bench::main});
+    b.settle();
+    REQUIRE(b.dbg.is_running());
+
+    // in the order of the console: each thread is there, then each waits
+    for (const std::uint32_t group : {0x04010100u, 0x04010200u}) {   // the second one is new
+        INFO(group);
+        b.ps3.spu_continued.clear();
+        for (auto reason : {core::dbgp::event_spu_thread, core::dbgp::event_spu_at_start}) {
+            for (const std::uint32_t thread : {0x00010000u, 0x01010000u}) b.ps3.spu_event(reason, group, thread | (group & 0xffff));
+            b.settle();
+            CHECK(b.ps3.spu_continued.size() == (reason == core::dbgp::event_spu_at_start ? 1 : 0));
+        }
+    }
+
+    // it starts while the program stands, so it waits for Resume
+    b.dbg.halt({bench::main});
+    b.ps3.stop(bench::main, core::dbgp::stop_reason_halted);
+    b.settle();
+    REQUIRE_FALSE(b.dbg.is_running());
+    b.ps3.spu_continued.clear();
+    b.ps3.spu_event(core::dbgp::event_spu_group_ended, 0x04010100);
+    b.ps3.spu_event(core::dbgp::event_spu_at_start, 0x04010100, 0x00010100);
+    b.settle();
+    CHECK(b.ps3.spu_continued.empty());
+    b.dbg.resume({bench::main});
+    b.settle();
+    CHECK(std::count(b.ps3.spu_continued.begin(), b.ps3.spu_continued.end(), 0x04010100u) == 1);
+}
+
+TEST_CASE("SPU groups are listed even if an answer is lost", "[debug][spu]") {
+    bench b;
+    b.dbg.set_process(0x1010200);
+    b.ps3.spu[0x04010100] = {7, {0x00010100, 0x01010100}};
+    QList<core::dbgp::spu_group_info> groups;
+    int lists = 0;
+    QObject::connect(&b.dbg, &debug_controller::spu_groups_ready, [&](quint32, const auto& now) { groups = now; ++lists; });
+
+    SECTION("once") {
+        b.ps3.lost = 1;
+        b.dbg.refresh_spu_groups();
+        REQUIRE(b.until([&] { return lists == 1; }, 8000));
+        CHECK(groups[0].threads[0].name == "w");
+        CHECK(groups[0].threads[1].name == "w");
+    }
+    SECTION("always") {
+        b.ps3.lost = 1000;
+        b.dbg.refresh_spu_groups();
+        REQUIRE(b.until([&] { return lists == 1; }, 20000));
+        REQUIRE(groups.size() == 1);
+        CHECK(groups[0].name == "pair");
+        REQUIRE(groups[0].threads.size() == 2);
+        CHECK(groups[0].threads[1].thread_id == 0x01010100);
+        CHECK(b.ps3.lost == 1000 - 6);   // it does not go on for ever
+    }
+}
+
+TEST_CASE("the local store is read in parts that the console can send", "[debug][spu]") {
+    bench b;
+    b.dbg.set_process(0x1010200);
+    std::optional<QByteArray> data;
+    quint32 status = 0;
+    QObject::connect(&b.dbg, &debug_controller::local_store_ready, [&](quint32 thread, quint32, const QByteArray& d, quint32 st) { CHECK(thread == 0x00010100); data = d; status = st; });
+
+    b.dbg.read_local_store(0x00010100, 0x1f0, 0x900);
+    REQUIRE(b.until([&] { return data.has_value(); }));
+    CHECK(data->size() == 0x900);
+    CHECK(static_cast<int>(data->at(0)) == 1);
+    CHECK(static_cast<int>(data->at(0x10)) == 2);
+    CHECK(static_cast<int>(data->at(0x8ff)) == 0xa);
+    CHECK(b.ps3.store_lengths == std::vector<std::uint32_t>{0x400, 0x400, 0x100});
+
+    // the console loses answers if it is asked for all at once
+    b.ps3.store_lengths.clear();
+    b.ps3.store_answers = false;
+    b.dbg.read_local_store(0x00010100, 0, 0x40000);
+    b.settle();
+    CHECK(b.ps3.store_lengths.size() == 1);
+    b.ps3.store_answers = true;
+    data.reset();
+    b.dbg.read_local_store(0x00010100, 0, 0x40000);
+    REQUIRE(b.until([&] { return data.has_value(); }));
+    CHECK(data->size() == 0x40000);
+
+    // it ends at 256 KB
+    data.reset();
+    b.dbg.read_local_store(0x00010100, 0x3fff0, 0x200);
+    REQUIRE(b.until([&] { return data.has_value(); }));
+    CHECK(data->size() == 0x10);
+    CHECK(status == 0);
+    data.reset();
+    b.dbg.read_local_store(0x00010100, 0x40000, 0x10);
+    REQUIRE(data.has_value());
+    CHECK(data->isEmpty());
+    CHECK(status != 0);
 }

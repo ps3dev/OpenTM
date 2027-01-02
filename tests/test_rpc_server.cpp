@@ -299,3 +299,58 @@ TEST_CASE("all registers reach the client", "[rpc_server]") {
     CHECK(got->vscr == sent.vscr);
     CHECK(got->pc == sent.pc);
 }
+
+TEST_CASE("SPU threads reach the client", "[rpc_server][spu]") {
+    ensure_app();
+    client c;
+    REQUIRE(c.call("target.open", {{"id", "a"}, {"host", "127.0.0.9"}, {"port", 1000}, {"type", "PS3_DBG_DEX"}}).value("ok").toBool());
+    const auto sessions = c.server.findChildren<tm_ui::target_session*>();
+    REQUIRE(sessions.size() == 1);
+
+    target_record r;
+    r.id   = QStringLiteral("a");
+    r.host = QStringLiteral("127.0.0.9");
+    r.port = 1000;
+    r.type = tm_core::target_type::cfw_dex;
+    tm_ui::remote_session remote;
+    QList<tm_core::dbgp::spu_group_info> groups;
+    std::optional<tm_core::dbgp::spu_registers> regs;
+    QByteArray store;
+    QObject::connect(&remote, &tm_ui::session_api::debug_spu_groups_ready, [&](quint32 pid, const auto& now) { CHECK(pid == 0x1000500); groups = now; });
+    QObject::connect(&remote, &tm_ui::session_api::debug_spu_registers_ready, [&](quint32, const auto& now) { regs = now; });
+    QObject::connect(&remote, &tm_ui::session_api::debug_local_store_ready, [&](quint32 thread, quint32 address, const QByteArray& d, quint32) { CHECK((thread == 0x10100 && address == 0x2c0)); store = d; });
+    REQUIRE(remote.attach_tcp(QStringLiteral("127.0.0.1"), c.socket.peerPort()));
+    remote.set_target(r);
+
+    tm_core::dbgp::spu_group_info group{0x04010100, 7, 100, "pair", {{0x10100, 0x04010100, "run/worker.spu.elf", "worker"}}};
+    REQUIRE(wait_for([&] { emit sessions[0]->debug_spu_groups_ready(0x1000500, {group}); return !groups.isEmpty(); }, 3000));
+    CHECK(groups[0].group_id == group.group_id);
+    CHECK(groups[0].state == 7);
+    CHECK(groups[0].priority == 100);
+    CHECK(groups[0].name == "pair");
+    REQUIRE(groups[0].threads.size() == 1);
+    CHECK(groups[0].threads[0].thread_id == 0x10100);
+    CHECK(groups[0].threads[0].group_id == group.group_id);
+    CHECK(groups[0].threads[0].file == "run/worker.spu.elf");
+    CHECK(groups[0].threads[0].name == "worker");
+
+    tm_core::dbgp::spu_registers sent;
+    sent.thread_id = 0x10100;
+    sent.has_pc    = true;
+    sent.pc        = 0x2f4;
+    sent.gpr_mask  = {1, 0, 0x20000, 0x80000000};
+    sent.gpr[81]   = {0x3f80000040000000, 1};
+    sent.gpr[127]  = {0xffffffffffffffff, 0};
+    emit sessions[0]->debug_spu_registers_ready(sent.thread_id, sent);
+    emit sessions[0]->debug_local_store_ready(0x10100, 0x2c0, QByteArray::fromHex("1800c183"), 0);
+    REQUIRE(wait_for([&] { return regs.has_value() && !store.isEmpty(); }, 3000));
+    CHECK(regs->pc == 0x2f4);
+    CHECK(regs->gpr == sent.gpr);
+    CHECK(regs->gpr_mask == sent.gpr_mask);
+    CHECK(store == QByteArray::fromHex("1800c183"));
+
+    regs.reset();   // it runs
+    emit sessions[0]->debug_spu_registers_ready(0x10100, {});
+    REQUIRE(wait_for([&] { return regs.has_value(); }, 3000));
+    CHECK_FALSE(regs->has_pc);
+}

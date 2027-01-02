@@ -13,6 +13,13 @@ std::span<const std::byte> payload_view(const response& r) noexcept {
     return std::span<const std::byte>(r.payload.data(), r.payload.size());
 }
 
+// up to the next zero byte or the end
+std::string text_at(std::span<const std::byte> p, std::size_t at) {
+    std::string out;
+    for (; at < p.size() && p[at] != std::byte{0}; ++at) out += static_cast<char>(p[at]);
+    return out;
+}
+
 } // namespace
 
 
@@ -475,6 +482,99 @@ std::vector<std::byte> build_spu_group_body(std::uint32_t group_id) {
     return body;
 }
 
+std::string spu_group_state_name(std::uint32_t state) {
+    switch (state) {
+    case spu_group_idle:    return "not running";
+    case spu_group_running: return "running";
+    case spu_group_stopped: return "stopped";
+    default:                return "state " + std::to_string(state);
+    }
+}
+
+std::vector<std::byte> build_spu_thread_body(std::uint32_t thread_id) { return build_spu_group_body(thread_id); }
+
+std::optional<spu_group_info> parse_spu_group_info(const response& r) {
+    const auto p = payload_view(r);
+    if (r.result_code != 0 || p.size() < 16) return std::nullopt;
+    spu_group_info out;
+    out.state    = read_be_u32(p, 0);
+    out.group_id = read_be_u32(p, 4);
+    out.priority = read_be_u32(p, 8);
+    const auto count = read_be_u32(p, 12);
+    if (count > (p.size() - 16) / 4) return std::nullopt;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        spu_thread_info t;
+        t.thread_id = read_be_u32(p, 16 + 4 * i);
+        t.group_id  = out.group_id;
+        out.threads.push_back(std::move(t));
+    }
+    out.name = text_at(p, 16 + 4 * std::size_t{count});
+    return out;
+}
+
+std::optional<spu_thread_info> parse_spu_thread_info(const response& r) {
+    const auto p = payload_view(r);
+    if (r.result_code != 0 || p.size() < 8) return std::nullopt;
+    spu_thread_info out;
+    out.group_id  = read_be_u32(p, 0);
+    out.thread_id = read_be_u32(p, 4);
+    out.file      = text_at(p, 8);
+    out.name      = text_at(p, 8 + out.file.size() + 1);
+    return out;
+}
+
+std::vector<std::byte> build_read_spu_store_body(std::uint32_t thread_id, std::uint32_t address, std::uint32_t length) {
+    std::vector<std::byte> body;
+    body.reserve(12);
+    append_be_u32(body, thread_id);
+    append_be_u32(body, address);
+    append_be_u32(body, length);
+    return body;
+}
+
+std::optional<spu_store_block> parse_read_spu_store(const response& r) {
+    const auto p = payload_view(r);
+    if (r.result_code != 0 || p.size() < 8) return std::nullopt;
+    spu_store_block out;
+    out.thread_id = read_be_u32(p, 0);
+    out.address   = read_be_u32(p, 4);
+    out.data.assign(p.begin() + 8, p.end());
+    return out;
+}
+
+std::vector<std::byte> build_read_spu_registers_body(std::uint32_t thread_id) {
+    std::vector<std::byte> body;
+    body.reserve(38);
+    append_be_u32(body, thread_id);
+    for (int i = 0; i < 4; ++i) append_be_u32(body, 0xffffffffu);
+    body.push_back(std::byte{0});
+    body.push_back(std::byte{1});   // the pc
+    for (int i = 0; i < 4; ++i) append_be_u32(body, 0);   // others, which are not needed here
+    return body;
+}
+
+std::optional<spu_registers> parse_spu_registers(const response& r) {
+    // thread, then each mask as it was asked for and as it is delivered: four words, a half word and four words
+    constexpr std::size_t head = 72;
+    const auto p = payload_view(r);
+    if (r.result_code != 0 || p.size() < head) return std::nullopt;
+    spu_registers out;
+    out.thread_id = read_be_u32(p, 0);
+    std::size_t at = head;
+    for (std::size_t i = 0; i < spu_gpr_count; ++i) {
+        if (((read_be_u32(p, 4 + 8 * (i / 32) + 4) >> (i % 32)) & 1u) == 0) continue;
+        if (at + 16 > p.size()) return out;
+        out.gpr[i] = {read_be_u64(p, at), read_be_u64(p, at + 8)};
+        out.gpr_mask[i / 32] |= 1u << (i % 32);
+        at += 16;
+    }
+    if ((std::to_integer<unsigned>(p[39]) & 1u) != 0 && at + 4 <= p.size()) {
+        out.pc     = read_be_u32(p, at);
+        out.has_pc = true;
+    }
+    return out;
+}
+
 std::vector<std::byte> build_breakpoint_body(std::uint64_t address) {
     std::vector<std::byte> body;
     body.reserve(8);
@@ -574,6 +674,10 @@ std::optional<stop_event> parse_stop_event(const response& r) {
     if (is_spu_event(out.reason)) {
         if (p.size() >= 8)  out.spu_group  = read_be_u32(p, 4);
         if (p.size() >= 12) out.spu_thread = read_be_u32(p, 8);
+        if ((out.reason == event_spu_stopped || out.reason == event_spu_at_start) && p.size() >= 24) {
+            out.address       = read_be_u32(p, 12);
+            out.stack_pointer = read_be_u32(p, 20);
+        }
         return out;
     }
     if (out.reason == event_process_exit && p.size() >= 12) out.exit_code = read_be_u64(p, 4);

@@ -109,6 +109,9 @@ void target_session::wire() {
     connect(&debug_, &debug_controller::halt_finished,       this, &session_api::debug_halt_finished);
     connect(&debug_, &debug_controller::process_ended,       this, &session_api::process_ended);
     connect(&debug_, &debug_controller::process_changed,     this, &session_api::debug_process_changed);
+    connect(&debug_, &debug_controller::spu_groups_ready,    this, &session_api::debug_spu_groups_ready);
+    connect(&debug_, &debug_controller::spu_registers_ready, this, &session_api::debug_spu_registers_ready);
+    connect(&debug_, &debug_controller::local_store_ready,   this, &session_api::debug_local_store_ready);
     // a moment later: a new process does not have its details yet, and events can come in bursts
     process_list_timer_.setSingleShot(true);
     process_list_timer_.setInterval(300);

@@ -15,8 +15,10 @@
 #include <QString>
 #include <QWidget>
 
+#include <array>
 #include <cstdint>
 #include <optional>
+#include <utility>
 #include <vector>
 
 class QAction;
@@ -24,7 +26,7 @@ class QComboBox;
 class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
-class QPlainTextEdit;
+class QPushButton;
 class QToolButton;
 class QTableWidget;
 class QTabWidget;
@@ -68,6 +70,9 @@ public:
 public slots:
     void on_threads_ready(std::uint32_t pid, QList<opentm::tm_core::dbgp::ppu_thread_info> threads);
     void on_modules_ready(std::uint32_t pid, QList<opentm::tm_core::dbgp::prx_info> modules);
+    void on_spu_groups_ready(QList<opentm::tm_core::dbgp::spu_group_info> groups);
+    void on_spu_registers_ready(quint32 thread_id, opentm::tm_core::dbgp::spu_registers regs);
+    void on_local_store_ready(quint32 thread_id, quint32 address, QByteArray data, quint32 status);
     void on_process_ready(quint32 pid, opentm::tm_core::dbgp::process_info info);
     void on_memory_ready(quint64 address, QByteArray data);
     void on_memory_read_failed(quint64 address, quint32 status);
@@ -99,6 +104,11 @@ signals:
     void modules_requested(std::uint32_t pid);
     void thread_list_refresh_requested();
     void disassembly_requested();
+    void spu_groups_requested();
+    void spu_halt_requested(quint32 group);
+    void spu_resume_requested(quint32 group);
+    void spu_registers_requested(quint32 thread_id);
+    void local_store_requested(quint32 thread_id, quint32 address, quint32 length);
 
 private:
     void build_ui();
@@ -147,8 +157,19 @@ private:
     quint64 end_of_stack() const;
     void stack_frame_activated();
     void go_to_memory();
-    void show_memory(quint64 address, const QByteArray& data);
+    void show_memory(quint64 address, const QByteArray& data, int digits = 16);
     void show_registers(const opentm::tm_core::dbgp::ppu_registers& regs);
+    void put_vector_register(int row, const QString& name, const std::array<std::uint64_t, 2>& value);
+    void show_spu_groups();
+    void clear_memory();
+    void select_spu_thread(quint32 thread_id);
+    void select_ppu_row();
+    void show_ppu_threads_running(bool running);
+    void leave_spu_thread();
+    void read_spu_thread();
+    void toggle_spu_group();
+    void refresh_spu_button();
+    const opentm::tm_core::dbgp::spu_group_info* spu_group_of(quint32 thread_id) const;
     void redraw_disassembly();
     quint64 selected_address() const;
     QList<quint64> process_threads() const;
@@ -181,6 +202,12 @@ private:
     quint64 watch_address_ = 0;
     quint32 watch_mode_ = 0;   // 0 = none
     QList<quint64> all_threads_;
+    QList<opentm::tm_core::dbgp::spu_group_info> spu_groups_;
+    quint32 spu_thread_ = 0;     // whose registers are shown, instead of those of thread_id_
+    quint32 spu_group_  = 0;     // the selected one, or that of the selected SPU thread
+    std::optional<std::pair<quint32, quint32>> store_asked_;   // thread and address of what the Memory pane waits for
+    std::optional<std::pair<quint32, quint32>> store_shown_;   // and of what it has
+    QSet<quint32> closed_groups_;   // the user has collapsed them
     bool    auto_halted_ = false;
     int     halt_settle_retries_ = 0;
     quint64 reported_thread_ = 0;
@@ -222,6 +249,8 @@ private:
     QLineEdit*      watch_edit_   = nullptr;
     QComboBox*      watch_access_ = nullptr;
     QLineEdit*      memory_edit_  = nullptr;
+    QComboBox*      memory_of_    = nullptr;   // 0 = main memory, or the SPU thread
+    QPushButton*    spu_btn_      = nullptr;
     QLabel*         status_       = nullptr;
     QToolButton*    resume_btn_   = nullptr;
     QToolButton*    halt_btn_     = nullptr;

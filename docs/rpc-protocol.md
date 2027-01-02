@@ -126,6 +126,9 @@ The consequence for a client: after one of these the target is **not** connected
 | `debug_stopped` | a thread stopped - `thread`, `address`, `reason`, `reason_name` |
 | `debug_running` | the process runs or stands - `running` |
 | `debug_halted` | reply to `debug.halt` - `status` |
+| `debug_spu_groups` | `pid`, `groups[]`: each with `id`, `name`, `priority`, `state` (1 = not running: not started yet, or its threads have ended; 2 = running; 7 = stopped; others are not known), `state_name` and `threads[]` with `id`, `name` and the `file` the SPU program was built as |
+| `debug_spu_registers` | reply to `debug.read_spu_registers` - `thread`, `pc`, `gpr[]` (r0 to r127, each as 32 hex digits, empty if the console has not delivered it). While the group runs `pc` is missing and all are empty |
+| `debug_local_store` | reply to `debug.read_local_store` - `thread`, `address`, `data` as hex, `status`; shorter if the end cannot be read |
 | `log` / `wire` | human-readable session log / frame log line |
 | `status` | short status text, as the GUI status bar shows |
 | `error` | something failed outside a request |
@@ -165,7 +168,7 @@ Call `server.methods` for the live list - each entry reports whether it mutates,
 
 **Need a session** (open *and* handshaked)
 
-`fs.list`, `process.list`, `process.threads`, `process.modules`, `process.mutexes`, `process.lwmutexes`, `process.conds`, `process.event_queues`, `process.containers`, `debug.read_memory`, `debug.read_registers`.
+`fs.list`, `process.list`, `process.threads`, `process.modules`, `process.mutexes`, `process.lwmutexes`, `process.conds`, `process.event_queues`, `process.containers`, `debug.read_memory`, `debug.read_registers`, `debug.spu_groups`, `debug.read_spu_registers`, `debug.read_local_store`.
 
 The per-process calls take `pid`, accepted either as a number or as a `"0x01010400"` string.
 
@@ -191,6 +194,10 @@ The per-process calls take `pid`, accepted either as a number or as a `"0x010104
 | `debug.clear_watchpoint` | |
 | `debug.resume`, `debug.halt` | `threads[]` |
 | `debug.step` | `thread`, `addresses[]`: every place it can come to, `[others[]]`: threads that go on as well |
+| `debug.spu_groups` | answers with `debug_spu_groups`, which from then on also comes whenever a group starts for the first time, stops, continues or is gone. The console does not report that the threads of a group have ended, or that it is started once more: call it again to see that |
+| `debug.halt_spu_group`, `debug.resume_spu_group` | `group`. SPU threads stop and run as a group only; `debug.halt` does not stop them, `debug.resume` continues all groups |
+| `debug.read_spu_registers` | `thread`, whose group has to be stopped |
+| `debug.read_local_store` | `thread`, `address`, `[length]`: 1 to 262144 bytes, 256 if not given; also while it runs |
 
 After a lost connection the breakpoints and the attached process are forgotten: call `debug.attach` again, also for the same `pid`. That also removes the breakpoints that are still in the program from before.
 

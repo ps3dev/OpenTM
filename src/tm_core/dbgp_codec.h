@@ -315,6 +315,53 @@ std::vector<std::byte> build_thread_id_list_body(std::span<const std::uint64_t> 
 // continue_spu_group (0x201) / stop_spu_group (0x205): a bare u32 group id, the same shape get_spu_group_info takes
 std::vector<std::byte> build_spu_group_body(std::uint32_t group_id);
 
+// get_spu_group_info (0x105) takes the group id, get_spu_thread_info (0x107) a thread id, both u32
+struct spu_thread_info {
+    std::uint32_t thread_id = 0;
+    std::uint32_t group_id  = 0;
+    std::string   file;     // of the SPU program, as it was built
+    std::string   name;
+};
+struct spu_group_info {
+    std::uint32_t group_id = 0;
+    std::uint32_t state    = 0;
+    std::uint32_t priority = 0;
+    std::string   name;
+    std::vector<spu_thread_info> threads;   // only with their ids, until get_spu_thread_info
+};
+inline constexpr std::uint32_t spu_group_idle    = 1;   // not started yet, or all its threads have ended
+inline constexpr std::uint32_t spu_group_running = 2;
+inline constexpr std::uint32_t spu_group_stopped = 7;   // by the debugger, or waiting at its start
+std::string spu_group_state_name(std::uint32_t state);
+std::vector<std::byte> build_spu_thread_body(std::uint32_t thread_id);
+std::optional<spu_group_info> parse_spu_group_info(const response& r);
+std::optional<spu_thread_info> parse_spu_thread_info(const response& r);
+
+// read_spu_local_store (0x302): u32 thread, u32 address, u32 length; answers with the first two and the data
+inline constexpr std::uint32_t spu_store_size  = 0x40000;
+inline constexpr std::uint32_t spu_store_chunk = 0x400;   // the console cannot send 0x1000, and is stuck then
+struct spu_store_block {
+    std::uint32_t          thread_id = 0;
+    std::uint32_t          address   = 0;
+    std::vector<std::byte> data;
+};
+std::vector<std::byte> build_read_spu_store_body(std::uint32_t thread_id, std::uint32_t address, std::uint32_t length);
+std::optional<spu_store_block> parse_read_spu_store(const response& r);
+
+// read_spu_registers (0x402). The console delivers them only while the group is stopped.
+inline constexpr std::size_t spu_gpr_count = 128;
+struct spu_registers {
+    std::uint32_t thread_id = 0;
+    bool          has_pc    = false;
+    std::uint32_t pc        = 0;
+    std::array<std::uint32_t, 4> gpr_mask{};   // register n is bit n % 32 of word n / 32
+    std::array<std::array<std::uint64_t, 2>, spu_gpr_count> gpr{};   // the bytes 0 to 7 of each one, then 8 to 15
+
+    constexpr bool has_gpr(std::size_t i) const noexcept { return i < spu_gpr_count && ((gpr_mask[i / 32] >> (i % 32)) & 1u) != 0; }
+};
+std::vector<std::byte> build_read_spu_registers_body(std::uint32_t thread_id);
+std::optional<spu_registers> parse_spu_registers(const response& r);
+
 // set_ppu_breakpoint (0x502) and clear_ppu_breakpoint (0x503) both take a bare u64 address and echo it back
 std::vector<std::byte> build_breakpoint_body(std::uint64_t address);
 std::optional<std::uint64_t> parse_breakpoint_reply(const response& r);
@@ -365,7 +412,7 @@ struct stop_event {
 };
 
 constexpr bool is_spu_event(std::uint32_t reason) noexcept {
-    return reason == 0x30u || reason == 0x32u || reason == 0x33u;
+    return reason >= 0x30u && reason <= 0x33u;
 }
 inline constexpr std::uint32_t event_process_created  = 0x00u;
 inline constexpr std::uint32_t event_process_exit     = 0x01u;
@@ -377,9 +424,10 @@ inline constexpr std::uint32_t stop_reason_watchpoint = 0x19u;  // before the ac
 inline constexpr std::uint32_t stop_reason_halted     = 0x1au;  // 37 byte body
 inline constexpr std::uint32_t stop_reason_start      = 0x1bu;  // loaded for debugging, at its first instruction
 inline constexpr std::uint32_t event_thread           = 0x20u;  // 17 byte body
-inline constexpr std::uint32_t event_spu_image        = 0x30u;  // path string
-inline constexpr std::uint32_t event_spu_ids          = 0x32u;
-inline constexpr std::uint32_t event_spu_short        = 0x33u;
+inline constexpr std::uint32_t event_spu_thread       = 0x30u;  // started; with its file name
+inline constexpr std::uint32_t event_spu_stopped      = 0x31u;  // one for each thread of the group
+inline constexpr std::uint32_t event_spu_at_start     = 0x32u;  // the same layout; waits until its group is continued
+inline constexpr std::uint32_t event_spu_group_ended  = 0x33u;  // the group is gone; not sent when only its threads have ended
 inline constexpr std::uint32_t event_unknown_40       = 0x40u;
 
 // only these carry a thread id, address and stack pointer

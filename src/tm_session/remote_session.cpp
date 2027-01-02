@@ -565,6 +565,37 @@ void remote_session::on_event(const QString& target, const QString& name, const 
         emit process_ended(static_cast<quint32>(num(p.value("pid"))), p.value("killed").toBool(), num(p.value("exit_code")));
     } else if (name == QLatin1String("debug_process")) {
         emit debug_process_changed(static_cast<quint32>(num(p.value("pid"))));
+    } else if (name == QLatin1String("debug_spu_groups")) {
+        QList<opentm::tm_core::dbgp::spu_group_info> groups;
+        for (const auto& v : p.value("groups").toArray()) {
+            const auto o = v.toObject();
+            opentm::tm_core::dbgp::spu_group_info group;
+            group.group_id = static_cast<std::uint32_t>(hex_value(o.value("id")));
+            group.state    = static_cast<std::uint32_t>(num(o.value("state")));
+            group.priority = static_cast<std::uint32_t>(num(o.value("priority")));
+            group.name     = o.value("name").toString().toStdString();
+            for (const auto& w : o.value("threads").toArray()) {
+                const auto t = w.toObject();
+                group.threads.push_back({static_cast<std::uint32_t>(hex_value(t.value("id"))), group.group_id, t.value("file").toString().toStdString(), t.value("name").toString().toStdString()});
+            }
+            groups.append(std::move(group));
+        }
+        emit debug_spu_groups_ready(static_cast<quint32>(hex_value(p.value("pid"))), groups);
+    } else if (name == QLatin1String("debug_spu_registers")) {
+        opentm::tm_core::dbgp::spu_registers regs;
+        regs.thread_id = static_cast<std::uint32_t>(hex_value(p.value("thread")));
+        regs.has_pc    = p.contains("pc");
+        regs.pc        = static_cast<std::uint32_t>(hex_value(p.value("pc")));
+        const auto gprs = p.value("gpr").toArray();
+        for (std::size_t i = 0; i < regs.gpr.size() && i < static_cast<std::size_t>(gprs.size()); ++i) {
+            const auto text = gprs.at(static_cast<qsizetype>(i)).toString();
+            if (text.size() != 32) continue;   // not delivered
+            regs.gpr[i] = {text.left(16).toULongLong(nullptr, 16), text.mid(16).toULongLong(nullptr, 16)};
+            regs.gpr_mask[i / 32] |= 1u << (i % 32);
+        }
+        emit debug_spu_registers_ready(regs.thread_id, regs);
+    } else if (name == QLatin1String("debug_local_store")) {
+        emit debug_local_store_ready(static_cast<quint32>(hex_value(p.value("thread"))), static_cast<quint32>(hex_value(p.value("address"))), QByteArray::fromHex(p.value("data").toString().toLatin1()), static_cast<quint32>(num(p.value("status"))));
     } else if (name == QLatin1String("conn_state")) {
         using state = opentm::tm_core::tcp_connection::state;
         state_ = static_cast<state>(p.value("state").toInt());
@@ -689,6 +720,15 @@ void remote_session::debug_step_to(quint64 thread_id, QList<quint64> addresses, 
 
 void remote_session::debug_set_process(std::uint32_t pid) {
     send(QStringLiteral("debug.attach"), {{"pid", QString::number(pid)}});
+}
+
+void remote_session::debug_refresh_spu_groups()               { send(QStringLiteral("debug.spu_groups")); }
+void remote_session::debug_halt_spu_group(quint32 group)      { send(QStringLiteral("debug.halt_spu_group"), {{"group", hex_of(group)}}); }
+void remote_session::debug_resume_spu_group(quint32 group)    { send(QStringLiteral("debug.resume_spu_group"), {{"group", hex_of(group)}}); }
+void remote_session::debug_read_spu_registers(quint32 thread) { send(QStringLiteral("debug.read_spu_registers"), {{"thread", hex_of(thread)}}); }
+
+void remote_session::debug_read_local_store(quint32 thread_id, quint32 address, quint32 length) {
+    send(QStringLiteral("debug.read_local_store"), {{"thread", hex_of(thread_id)}, {"address", hex_of(address)}, {"length", static_cast<int>(length)}});
 }
 
 } // namespace opentm::tm_ui

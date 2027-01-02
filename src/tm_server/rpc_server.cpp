@@ -388,6 +388,27 @@ void rpc_server::wire_session_events(managed* m) {
     connect(s, &api::debug_process_changed, this, [this, tag](quint32 pid) {
         broadcast_event(tag, QStringLiteral("debug_process"), {{"pid", static_cast<qint64>(pid)}});
     });
+    connect(s, &api::debug_spu_groups_ready, this, [this, tag](quint32 pid, const QList<dbgp::spu_group_info>& groups) {
+        QJsonArray list;
+        for (const auto& g : groups) {
+            QJsonArray threads;
+            for (const auto& t : g.threads) threads.append(QJsonObject{{"id", hex(t.thread_id)}, {"name", cstr(t.name)}, {"file", cstr(t.file)}});
+            list.append(QJsonObject{{"id", hex(g.group_id)}, {"name", cstr(g.name)}, {"priority", static_cast<qint64>(g.priority)}, {"state", static_cast<qint64>(g.state)}, {"state_name", QString::fromStdString(dbgp::spu_group_state_name(g.state))}, {"threads", threads}});
+        }
+        broadcast_event(tag, QStringLiteral("debug_spu_groups"), {{"pid", hex(pid)}, {"groups", list}});
+    });
+    connect(s, &api::debug_spu_registers_ready, this, [this, tag](quint32 thread, const dbgp::spu_registers& r) {
+        QJsonArray gprs;
+        for (std::size_t i = 0; i < r.gpr.size(); ++i) {
+            gprs.append(r.has_gpr(i) ? QStringLiteral("%1%2").arg(r.gpr[i][0], 16, 16, QLatin1Char('0')).arg(r.gpr[i][1], 16, 16, QLatin1Char('0')) : QString());
+        }
+        QJsonObject o{{"thread", hex(thread)}, {"gpr", gprs}};
+        if (r.has_pc) o["pc"] = hex(r.pc);
+        broadcast_event(tag, QStringLiteral("debug_spu_registers"), o);
+    });
+    connect(s, &api::debug_local_store_ready, this, [this, tag](quint32 thread, quint32 address, const QByteArray& d, quint32 st) {
+        broadcast_event(tag, QStringLiteral("debug_local_store"), {{"thread", hex(thread)}, {"address", hex(address)}, {"data", QString::fromLatin1(d.toHex())}, {"status", static_cast<qint64>(st)}});
+    });
     connect(s, &api::transfer_finished, this, [this, m] {
         broadcast_reply(m, QStringLiteral("transfer_finished"), {});
     });
@@ -869,6 +890,48 @@ void rpc_server::register_methods() {
                 const auto addresses = hex_list_arg(p, "addresses");
                 if (addresses.isEmpty()) { err = QStringLiteral("addresses required"); return {}; }
                 m->session->debug_step_to(thread, addresses, hex_list_arg(p, "others"));
+                return ack("requested", true);
+            });
+
+        add("debug.spu_groups", false, true, true,
+            "Tell the SPU thread groups and their threads, with a 'debug_spu_groups' event, and again whenever they change.",
+            [ack](managed* m, const QJsonObject&, QString&) -> QJsonObject {
+                m->session->debug_refresh_spu_groups();
+                return ack("requested", true);
+            });
+
+        struct spu_verb { const char* name; bool halt; const char* help; };
+        for (const auto& verb : {spu_verb{"debug.halt_spu_group", true, "Stop all threads of an SPU thread group."}, spu_verb{"debug.resume_spu_group", false, "Continue an SPU thread group."}}) {
+            add(verb.name, true, true, true, verb.help,
+                [ack, hex_arg, halt = verb.halt](managed* m, const QJsonObject& p, QString& err) -> QJsonObject {
+                    const auto group = static_cast<quint32>(hex_arg(p, "group"));
+                    if (group == 0) { err = QStringLiteral("group required, as hex"); return {}; }
+                    if (halt) m->session->debug_halt_spu_group(group);
+                    else      m->session->debug_resume_spu_group(group);
+                    return ack("requested", true);
+                });
+        }
+
+        add("debug.read_spu_registers", false, true, true,
+            "Read an SPU thread's registers. Answers with a 'debug_spu_registers' event. Its group has to be stopped.",
+            [ack, hex_arg](managed* m, const QJsonObject& p, QString& err) -> QJsonObject {
+                const auto thread = static_cast<quint32>(hex_arg(p, "thread"));
+                if (thread == 0) { err = QStringLiteral("thread required, as hex"); return {}; }
+                m->session->debug_read_spu_registers(thread);
+                return ack("requested", true);
+            });
+
+        add("debug.read_local_store", false, true, true,
+            "Read an SPU thread's local store. Answers with a 'debug_local_store' event.",
+            [ack, hex_arg](managed* m, const QJsonObject& p, QString& err) -> QJsonObject {
+                bool ok = false;
+                const auto thread  = static_cast<quint32>(hex_arg(p, "thread"));
+                const auto address = hex_arg(p, "address", &ok);
+                const auto length  = p.value("length").toInteger(0x100);
+                if (thread == 0 || !ok) { err = QStringLiteral("thread and address required, as hex"); return {}; }
+                if (address >= dbgp::spu_store_size) { err = QStringLiteral("the local store ends at 0x%1").arg(dbgp::spu_store_size, 0, 16); return {}; }
+                if (length < 1 || length > dbgp::spu_store_size) { err = QStringLiteral("length must be 1 to %1").arg(dbgp::spu_store_size); return {}; }
+                m->session->debug_read_local_store(thread, static_cast<quint32>(address), static_cast<quint32>(length));
                 return ack("requested", true);
             });
     }

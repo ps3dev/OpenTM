@@ -88,6 +88,11 @@ public:
     virtual void debug_halt(QList<quint64> /*thread_ids*/) {}
     virtual void debug_step_to(quint64 /*thread_id*/, QList<quint64> /*addresses*/, QList<quint64> /*others*/) {}
     virtual void debug_set_process(std::uint32_t /*pid*/) {}
+    virtual void debug_refresh_spu_groups() {}   // and from then on whenever they change
+    virtual void debug_halt_spu_group(quint32 /*group*/) {}
+    virtual void debug_resume_spu_group(quint32 /*group*/) {}
+    virtual void debug_read_spu_registers(quint32 /*thread_id*/) {}
+    virtual void debug_read_local_store(quint32 /*thread_id*/, quint32 /*address*/, quint32 /*length*/) {}
 
     struct process_summary {
         std::uint32_t                           pid = 0;
@@ -155,6 +160,9 @@ signals:
     void debug_running_changed(bool running);
     void debug_halt_finished(quint32 status);
     void debug_process_changed(quint32 pid);
+    void debug_spu_groups_ready(quint32 pid, QList<opentm::tm_core::dbgp::spu_group_info> groups);
+    void debug_spu_registers_ready(quint32 thread_id, opentm::tm_core::dbgp::spu_registers regs);   // empty while the group runs
+    void debug_local_store_ready(quint32 thread_id, quint32 address, QByteArray data, quint32 status);
     // The console tells this about every program, while process_list_ready only has those that are fake-signed.
     // For the others the exit code is always 0, and they cannot be ended.
     void process_ended(quint32 pid, bool killed, quint64 exit_code);

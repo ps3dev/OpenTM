@@ -15,6 +15,7 @@
 #include <QPalette>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QToolButton>
 #include <QShortcut>
 #include <QDockWidget>
@@ -56,6 +57,9 @@ QString hex_short(quint64 v) {
 
 enum stack_role { role_level = Qt::UserRole, role_scope, role_file = Qt::UserRole + 1, role_line };
 enum thread_role { role_stack_address = Qt::UserRole, role_stack_size };
+constexpr int role_continued = Qt::UserRole + 1;   // in the column of the state: it has been continued since the list was read
+// of the SPU rows, which have no PPU thread id in Qt::UserRole
+enum spu_role { role_spu_group = Qt::UserRole + 2, role_spu_thread };
 
 QString without_directory(const QString& file) {
     return file.mid(std::max(file.lastIndexOf(QLatin1Char('/')), file.lastIndexOf(QChar(0x5c))) + 1);   // backslash
@@ -211,7 +215,17 @@ void debugger_panel::build_ui() {
     threads_view_->setRootIsDecorated(false);
     threads_view_->setColumnCount(5);
     threads_view_->setHeaderLabels({tr("Thread"), tr("State"), tr("Name"), tr("Priority"), tr("Stack")});
-    add_pane(tr("Threads"), QStringLiteral("pane_threads"), threads_view_);
+    auto* threads_page = new QWidget(this);
+    auto* threads_layout = new QVBoxLayout(threads_page);
+    threads_layout->setContentsMargins(0, 0, 0, 0);
+    threads_layout->addWidget(threads_view_, 1);
+    spu_btn_ = new QPushButton(threads_page);
+    spu_btn_->setObjectName(QStringLiteral("spu_group_button"));
+    spu_btn_->setToolTip(tr("SPU threads only stop and run as a group. Their registers can be read while it is stopped. Resume in the toolbar lets all groups run on."));
+    spu_btn_->hide();
+    threads_layout->addWidget(spu_btn_, 0, Qt::AlignLeft);
+    connect(spu_btn_, &QPushButton::clicked, this, &debugger_panel::toggle_spu_group);
+    add_pane(tr("Threads"), QStringLiteral("pane_threads"), threads_page);
 
     modules_view_ = new QTreeWidget(this);
     modules_view_->setRootIsDecorated(false);
@@ -229,6 +243,15 @@ void debugger_panel::build_ui() {
     auto* memory_layout = new QVBoxLayout(memory_page);
     memory_layout->setContentsMargins(2, 2, 2, 2);
     auto* memory_bar = new QHBoxLayout;
+    memory_of_ = new QComboBox(memory_page);
+    memory_of_->addItem(tr("Main memory"), 0u);
+    memory_of_->setToolTip(tr("Every SPU thread has a local store of 256 KB, with addresses of its own"));
+    memory_of_->hide();
+    connect(memory_of_, &QComboBox::activated, this, [this] {
+        clear_memory();
+        if (!memory_edit_->text().trimmed().isEmpty()) go_to_memory();
+    });
+    memory_bar->addWidget(memory_of_);
     memory_bar->addWidget(new QLabel(tr("Address"), memory_page));
     memory_edit_ = new QLineEdit(memory_page);
     memory_edit_->setPlaceholderText(QStringLiteral("0xd0100000"));
@@ -325,6 +348,8 @@ void debugger_panel::build_ui() {
     connect(regs_view_, &QTableWidget::cellDoubleClicked, this, &debugger_panel::edit_register);
     connect(code_view_, &QTreeWidget::itemSelectionChanged, this, &debugger_panel::refresh_actions);
     connect(threads_view_, &QTreeWidget::itemSelectionChanged, this, &debugger_panel::thread_selected);
+    connect(threads_view_, &QTreeWidget::itemCollapsed, this, [this](QTreeWidgetItem* row) { closed_groups_.insert(row->data(0, role_spu_group).toUInt()); });
+    connect(threads_view_, &QTreeWidget::itemExpanded, this, [this](QTreeWidgetItem* row) { closed_groups_.remove(row->data(0, role_spu_group).toUInt()); });
 
 }
 
@@ -595,7 +620,7 @@ void debugger_panel::on_memory_ready(quint64 address, QByteArray bytes) {
         return;
     }
     if (memory_requests_.remove(address)) {
-        show_memory(address, bytes);
+        if (memory_of_->currentData().toUInt() == 0) show_memory(address, bytes);
         return;
     }
 
@@ -851,12 +876,28 @@ void debugger_panel::go_to_memory() {
         emit log_message(tr("!! debugger: '%1' is not a hex address").arg(memory_edit_->text()));
         return;
     }
+    if (const auto thread = memory_of_->currentData().toUInt(); thread != 0) {
+        if (address >= opentm::tm_core::dbgp::spu_store_size) {
+            emit log_message(tr("!! debugger: the local store ends at 0x%1").arg(opentm::tm_core::dbgp::spu_store_size, 0, 16));
+            return;
+        }
+        store_asked_ = std::pair(thread, static_cast<quint32>(address));
+        emit local_store_requested(thread, static_cast<quint32>(address), memory_window);
+        return;
+    }
+    store_asked_.reset();
     memory_requests_.insert(address);
     emit memory_requested(address, memory_window);
 }
 
-void debugger_panel::show_memory(quint64 address, const QByteArray& data) {
+void debugger_panel::clear_memory() {
     memory_view_->clear();
+    store_asked_.reset();
+    store_shown_.reset();
+}
+
+void debugger_panel::show_memory(quint64 address, const QByteArray& data, int digits) {
+    clear_memory();
     constexpr int per_row = 16;
     for (int offset = 0; offset < data.size(); offset += per_row) {
         const auto row = data.mid(offset, per_row);
@@ -867,7 +908,7 @@ void debugger_panel::show_memory(quint64 address, const QByteArray& data) {
             ascii += (b >= 0x20 && b < 0x7f) ? QChar(b) : QChar('.');
         }
         auto* item = new QTreeWidgetItem(memory_view_);
-        item->setText(0, hex64(address + static_cast<quint64>(offset)));
+        item->setText(0, QStringLiteral("0x%1").arg(address + static_cast<quint64>(offset), digits, 16, QChar('0')));
         item->setText(1, hex.trimmed());
         item->setText(2, ascii);
     }
@@ -1068,7 +1109,11 @@ void debugger_panel::do_step(const opentm::tm_core::line_stepper::action& next) 
         stopped_ = false;
         status_->setText(tr("stepping..."));
         // most steps are over before anybody could read that
-        QTimer::singleShot(300, this, [this] { if (stepper_) refresh_actions(); });
+        QTimer::singleShot(300, this, [this] {
+            if (!stepper_) return;
+            refresh_actions();
+            show_ppu_threads_running(true);
+        });
         break;
     }
     case kind::read:
@@ -1155,6 +1200,7 @@ void debugger_panel::do_resume() {
     const auto ids = process_threads();
     if (ids.isEmpty()) return;
     end_step();
+    step_from_ = 0;
     emit resume_requested(ids);
 }
 
@@ -1180,6 +1226,9 @@ void debugger_panel::on_thread_stopped(quint64 thread_id, quint64 address, quint
         step_from_ = 0;
     }
 
+    leave_spu_thread();   // what has stopped is of more interest
+    spu_group_ = 0;
+    refresh_spu_button();
     variables_->on_new_stop();
     forget_stack();
     thread_id_ = thread_id;
@@ -1228,6 +1277,7 @@ void debugger_panel::on_running_changed(bool running) {
         return;
     }
     running_ = running;
+    show_ppu_threads_running(running);
     if (running) {
         stopped_ = false;
         source_->forget_no_source();
@@ -1235,6 +1285,19 @@ void debugger_panel::on_running_changed(bool running) {
     }
     refresh_source();
     refresh_actions();
+}
+
+// The list is only read again at the next stop, so until then it would say that the threads stand.
+void debugger_panel::show_ppu_threads_running(bool running) {
+    for (int i = 0; i < threads_view_->topLevelItemCount(); ++i) {
+        auto* item = threads_view_->topLevelItem(i);
+        const auto state = item->data(1, Qt::UserRole);
+        if (state.toUInt() != thread_state_stop) continue;
+        // a step by instruction continues one thread only
+        if (running && step_from_ != 0 && item->data(0, Qt::UserRole).toULongLong() != thread_id_) continue;
+        item->setData(1, role_continued, running);
+        item->setText(1, running ? tr("running") : QString::fromLatin1(opentm::tm_core::dbgp::ppu_thread_state_name(state.toUInt())));
+    }
 }
 
 void debugger_panel::on_registers_ready(quint64 thread_id, opentm::tm_core::dbgp::ppu_registers regs) {
@@ -1246,7 +1309,7 @@ void debugger_panel::on_registers_ready(quint64 thread_id, opentm::tm_core::dbgp
         do_step(stepper_->on_stop(step_registers_now()));
         return;
     }
-    show_registers(regs);
+    if (spu_thread_ == 0) show_registers(regs);
 
     if (!regs.has_spr(opentm::tm_core::dbgp::spr_pc)) {
         emit log_message(tr("!! debugger: thread %1 came without a pc. It is probably not halted - Resume still works.").arg(hex_short(thread_id)));
@@ -1326,24 +1389,192 @@ void debugger_panel::show_registers(const opentm::tm_core::dbgp::ppu_registers& 
             regs_view_->item(row, 1)->setToolTip(tr("The console or an older opentm_server has not sent this register"));
             continue;
         }
-        QStringList words, floats;
-        for (const auto half : regs.vmx[i]) {
-            for (const auto word : {static_cast<quint32>(half >> 32), static_cast<quint32>(half)}) {
-                words  << QStringLiteral("%1").arg(word, 8, 16, QLatin1Char('0'));
-                floats << QString::number(std::bit_cast<float>(word), 'g', 7);
-            }
-        }
-        regs_view_->setItem(row, 0, new QTableWidgetItem(name));
-        auto* v = new QTableWidgetItem(words.join(QLatin1Char(' ')));
-        v->setToolTip(tr("As float: %1").arg(floats.join(QStringLiteral(", "))));
-        regs_view_->setItem(row, 1, v);
+        put_vector_register(row, name, regs.vmx[i]);
     }
     regs_view_->resizeColumnToContents(0);
 }
 
+void debugger_panel::put_vector_register(int row, const QString& name, const std::array<std::uint64_t, 2>& value) {
+    QStringList words, floats;
+    for (const auto half : value) {
+        for (const auto word : {static_cast<quint32>(half >> 32), static_cast<quint32>(half)}) {
+            words  << QStringLiteral("%1").arg(word, 8, 16, QLatin1Char('0'));
+            floats << QString::number(std::bit_cast<float>(word), 'g', 7);
+        }
+    }
+    regs_view_->setItem(row, 0, new QTableWidgetItem(name));
+    auto* v = new QTableWidgetItem(words.join(QLatin1Char(' ')));
+    v->setToolTip(tr("As float: %1").arg(floats.join(QStringLiteral(", "))));
+    regs_view_->setItem(row, 1, v);
+}
+
+const opentm::tm_core::dbgp::spu_group_info* debugger_panel::spu_group_of(quint32 thread_id) const {
+    for (const auto& g : spu_groups_) {
+        for (const auto& t : g.threads) {
+            if (t.thread_id == thread_id) return &g;
+        }
+    }
+    return nullptr;
+}
+
+// Below the PPU threads, and whatever was selected there stays selected.
+void debugger_panel::show_spu_groups() {
+    namespace dbgp = opentm::tm_core::dbgp;
+    const QSignalBlocker quiet(threads_view_);
+    const auto memory = memory_of_->currentData().toUInt();
+    for (int i = threads_view_->topLevelItemCount() - 1; i >= 0; --i) {
+        if (threads_view_->topLevelItem(i)->data(0, role_spu_group).toUInt() != 0) delete threads_view_->takeTopLevelItem(i);
+    }
+    while (memory_of_->count() > 1) memory_of_->removeItem(1);
+
+    for (const auto& g : spu_groups_) {
+        const auto state = QString::fromStdString(dbgp::spu_group_state_name(g.state));
+        auto* row = new QTreeWidgetItem(threads_view_);
+        row->setData(0, role_spu_group, g.group_id);
+        row->setText(0, tr("SPU group %1").arg(hex_short(g.group_id)));
+        row->setText(1, state);
+        row->setText(2, QString::fromStdString(g.name));
+        row->setText(3, QString::number(g.priority));
+        for (const auto& t : g.threads) {
+            auto* item = new QTreeWidgetItem(row);
+            item->setData(0, role_spu_group, g.group_id);
+            item->setData(0, role_spu_thread, t.thread_id);
+            item->setText(0, hex_short(t.thread_id));
+            item->setText(1, state);
+            item->setText(2, QString::fromStdString(t.name));
+            item->setToolTip(2, QString::fromStdString(t.file));
+            if (t.thread_id == spu_thread_) threads_view_->setCurrentItem(item);
+            memory_of_->addItem(t.name.empty() ? tr("Local store of %1").arg(hex_short(t.thread_id)) : tr("Local store of %1 %2").arg(hex_short(t.thread_id), QString::fromStdString(t.name)), t.thread_id);
+        }
+        if (spu_thread_ == 0 && spu_group_ == g.group_id) threads_view_->setCurrentItem(row);
+        row->setExpanded(!closed_groups_.contains(g.group_id));
+    }
+    threads_view_->setRootIsDecorated(!spu_groups_.isEmpty());
+    if (!spu_groups_.isEmpty()) threads_view_->resizeColumnToContents(0);
+    memory_of_->setVisible(memory_of_->count() > 1);
+    memory_of_->setCurrentIndex(std::max(memory_of_->findData(memory), 0));
+    refresh_spu_button();
+}
+
+void debugger_panel::on_spu_groups_ready(QList<opentm::tm_core::dbgp::spu_group_info> groups) {
+    const auto memory = memory_of_->currentData().toUInt();
+    spu_groups_ = std::move(groups);
+    if (spu_thread_ != 0 && !spu_group_of(spu_thread_)) {
+        emit log_message(tr("-- SPU thread %1 has ended").arg(hex_short(spu_thread_)));
+        leave_spu_thread();
+    }
+    if (std::none_of(spu_groups_.cbegin(), spu_groups_.cend(), [this](const auto& g) { return g.group_id == spu_group_; })) spu_group_ = 0;
+    show_spu_groups();
+    if (spu_group_ == 0) select_ppu_row();
+    if (memory != 0 && memory_of_->currentData().toUInt() == 0) clear_memory();
+    // also if it is stopped as before, because it can have run in between
+    if (spu_thread_ != 0) read_spu_thread();
+    if (!store_shown_ || store_asked_) return;
+    const auto* group = spu_group_of(store_shown_->first);
+    if (!group || group->state != opentm::tm_core::dbgp::spu_group_stopped) return;
+    store_asked_ = store_shown_;
+    emit local_store_requested(store_asked_->first, store_asked_->second, memory_window);
+}
+
+// without reading anything again
+void debugger_panel::select_ppu_row() {
+    const QSignalBlocker quiet(threads_view_);
+    for (int i = 0; i < threads_view_->topLevelItemCount(); ++i) {
+        auto* item = threads_view_->topLevelItem(i);
+        if (thread_id_ != 0 && item->data(0, Qt::UserRole).toULongLong() == thread_id_) threads_view_->setCurrentItem(item);
+    }
+}
+
+void debugger_panel::refresh_spu_button() {
+    const auto at = std::find_if(spu_groups_.cbegin(), spu_groups_.cend(), [this](const auto& g) { return g.group_id == spu_group_; });
+    spu_btn_->setVisible(at != spu_groups_.cend());
+    if (at == spu_groups_.cend()) return;
+    spu_btn_->setText(at->state == opentm::tm_core::dbgp::spu_group_stopped ? tr("Resume SPU Group") : tr("Halt SPU Group"));
+}
+
+void debugger_panel::toggle_spu_group() {
+    for (const auto& g : spu_groups_) {
+        if (g.group_id != spu_group_) continue;
+        if (g.state == opentm::tm_core::dbgp::spu_group_stopped) emit spu_resume_requested(g.group_id);
+        else                                                    emit spu_halt_requested(g.group_id);
+        return;   // the new state comes as an event
+    }
+}
+
+// Registers and Memory show this one from now on. The other panes stay with the PPU thread.
+void debugger_panel::select_spu_thread(quint32 thread_id) {
+    if (spu_thread_ == thread_id) return;
+    spu_thread_ = thread_id;
+    regs_view_->setRowCount(0);
+    if (const auto* group = spu_group_of(thread_id); group && group->state != opentm::tm_core::dbgp::spu_group_stopped) {
+        emit log_message(tr("-- SPU thread %1 is not stopped. Press \"Halt SPU Group\" in the Threads pane to read its registers.").arg(hex_short(thread_id)));
+    }
+    read_spu_thread();
+    if (const auto index = memory_of_->findData(thread_id); index > 0 && index != memory_of_->currentIndex()) {
+        memory_of_->setCurrentIndex(index);
+        memory_edit_->setText(QStringLiteral("0x0"));
+        clear_memory();
+        go_to_memory();
+    }
+}
+
+void debugger_panel::leave_spu_thread() {
+    if (std::exchange(spu_thread_, 0) == 0) return;
+    regs_view_->setRowCount(0);
+    if (have_regs_) show_registers(regs_);
+    if (memory_of_->currentIndex() == 0) return;
+    memory_of_->setCurrentIndex(0);
+    memory_edit_->clear();
+    clear_memory();
+}
+
+void debugger_panel::read_spu_thread() {
+    const auto* group = spu_group_of(spu_thread_);
+    if (group && group->state == opentm::tm_core::dbgp::spu_group_stopped) emit spu_registers_requested(spu_thread_);
+    else                                                                   regs_view_->setRowCount(0);
+}
+
+void debugger_panel::on_spu_registers_ready(quint32 thread_id, opentm::tm_core::dbgp::spu_registers regs) {
+    if (spu_thread_ == 0 || thread_id != spu_thread_) return;
+    if (!regs.has_pc) {
+        regs_view_->setRowCount(0);
+        emit log_message(tr("!! debugger: the console does not deliver the registers of SPU thread %1. Its group is probably running.").arg(hex_short(thread_id)));
+        return;
+    }
+    regs_view_->setRowCount(static_cast<int>(regs.gpr.size()) + 1);
+    regs_view_->setItem(0, 0, new QTableWidgetItem(QStringLiteral("pc")));
+    regs_view_->setItem(0, 1, new QTableWidgetItem(QStringLiteral("%1").arg(regs.pc, 8, 16, QChar('0'))));
+    for (std::size_t i = 0; i < regs.gpr.size(); ++i) {
+        const auto row  = static_cast<int>(i) + 1;
+        const auto name = QStringLiteral("r%1").arg(i);
+        if (regs.has_gpr(i)) {
+            put_vector_register(row, name, regs.gpr[i]);
+        } else {
+            regs_view_->setItem(row, 0, new QTableWidgetItem(name));
+            regs_view_->setItem(row, 1, new QTableWidgetItem(tr("not available")));
+        }
+    }
+    regs_view_->resizeColumnToContents(0);
+}
+
+void debugger_panel::on_local_store_ready(quint32 thread_id, quint32 address, QByteArray data, quint32 status) {
+    if (store_asked_ != std::pair(thread_id, address)) return;   // another client has asked, or it is too late
+    const bool again = store_asked_ == store_shown_;
+    store_asked_.reset();
+    if (data.isEmpty()) {
+        clear_memory();
+        emit log_message(tr("!! debugger: cannot read the local store of %1 at 0x%2 (status 0x%3)").arg(hex_short(thread_id)).arg(address, 0, 16).arg(status, 8, 16, QChar('0')));
+        return;
+    }
+    const int scrolled = again ? memory_view_->verticalScrollBar()->value() : 0;
+    show_memory(address, data, 8);
+    memory_view_->verticalScrollBar()->setValue(scrolled);
+    store_shown_ = std::pair(thread_id, address);
+}
+
 void debugger_panel::edit_register(int row, int) {
     const int first_gpr = 7;
-    if (row < first_gpr || !have_regs_) return;
+    if (row < first_gpr || !have_regs_ || spu_thread_ != 0) return;
     const auto index = static_cast<unsigned>(row - first_gpr);
     if (!regs_.has_gpr(index)) return;
 
@@ -1364,7 +1595,10 @@ void debugger_panel::edit_register(int row, int) {
 }
 
 void debugger_panel::on_threads_ready(std::uint32_t, QList<opentm::tm_core::dbgp::ppu_thread_info> threads) {
-    threads_view_->clear();
+    {
+        const QSignalBlocker quiet(threads_view_);   // it would report the row that is about to go as selected
+        threads_view_->clear();
+    }
     all_threads_.clear();
     QTreeWidgetItem* halted = nullptr;
     for (const auto& t : threads) {
@@ -1381,6 +1615,7 @@ void debugger_panel::on_threads_ready(std::uint32_t, QList<opentm::tm_core::dbgp
         item->setData(4, role_stack_size, QVariant::fromValue<qulonglong>(t.stack_size));
         if (!halted && t.state == thread_state_stop) halted = item;
     }
+    show_spu_groups();
     if (!halted && !auto_halted_ && !all_threads_.isEmpty()) {
         auto_halted_ = true;
         emit log_message(tr("-- stopping the process to attach"));
@@ -1397,8 +1632,12 @@ void debugger_panel::on_threads_ready(std::uint32_t, QList<opentm::tm_core::dbgp
     }
     if (halted) halt_settle_retries_ = 0;
 
+    emit spu_groups_requested();
     if (halted && thread_id_ == 0) {
         threads_view_->setCurrentItem(halted);
+    } else if (spu_group_ != 0) {
+        const bool stands = std::any_of(threads.cbegin(), threads.cend(), [this](const auto& t) { return t.thread_id == thread_id_ && t.state == thread_state_stop; });
+        if (stands && !have_regs_) emit registers_requested(thread_id_);
     } else if (thread_id_ != 0) {
         for (int i = 0; i < threads_view_->topLevelItemCount(); ++i) {
             auto* item = threads_view_->topLevelItem(i);
@@ -1450,20 +1689,32 @@ void debugger_panel::on_process_ready(quint32 pid, opentm::tm_core::dbgp::proces
 void debugger_panel::thread_selected() {
     const auto* item = threads_view_->currentItem();
     if (!item) return;
+    spu_group_ = item->data(0, role_spu_group).toUInt();
+    refresh_spu_button();
+    if (const auto spu = item->data(0, role_spu_thread).toUInt(); spu != 0) {
+        select_spu_thread(spu);
+        return;
+    }
+    if (spu_group_ != 0) {
+        leave_spu_thread();
+        return;
+    }
     bool ok = false;
     const auto tid = item->data(0, Qt::UserRole).toULongLong(&ok);
     if (!ok || tid == 0) return;
+    leave_spu_thread();
     thread_id_ = tid;
 
     const auto state = item->data(1, Qt::UserRole).toUInt();
-    if (state != thread_state_stop) {
+    const bool continued = item->data(1, role_continued).toBool();
+    if (state != thread_state_stop || continued) {
         have_regs_ = false;
         regs_view_->setRowCount(0);
         variables_->set_waiting();
-        if (tid != reported_thread_ || state != reported_state_) {
+        if (tid != reported_thread_ || state != reported_state_ || continued) {
             reported_thread_ = tid;
             reported_state_  = state;
-            emit log_message(tr("-- thread %1 is %2, not halted. Press Halt to read its registers.").arg(hex_short(tid), QString::fromLatin1(opentm::tm_core::dbgp::ppu_thread_state_name(state))));
+            emit log_message(tr("-- thread %1 is %2, not halted. Press Halt to read its registers.").arg(hex_short(tid), item->text(1)));
         }
         refresh_actions();
         return;
@@ -1506,7 +1757,7 @@ void debugger_panel::on_session_invalidated() {
     memory_requests_.clear();
     variables_->forget();
     if (stack_view_) stack_view_->clear();
-    if (memory_view_) memory_view_->clear();
+    if (memory_view_) clear_memory();
     all_threads_.clear();
     reported_thread_ = 0;
     reported_state_  = 0xffffffffu;
@@ -1525,7 +1776,15 @@ void debugger_panel::on_session_invalidated() {
     code_view_->clear();
     source_->forget_no_source();
     regs_view_->setRowCount(0);
-    threads_view_->clear();
+    {
+        const QSignalBlocker quiet(threads_view_);
+        threads_view_->clear();
+    }
+    leave_spu_thread();
+    spu_group_ = 0;
+    spu_groups_.clear();
+    closed_groups_.clear();
+    show_spu_groups();
     refresh_actions();
 }
 

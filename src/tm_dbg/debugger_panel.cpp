@@ -24,6 +24,7 @@
 #include <QToolBar>
 
 #include <algorithm>
+#include <bit>
 #include <utility>
 #include <QSplitter>
 #include <QStringList>
@@ -653,7 +654,9 @@ bool debugger_panel::load_symbols(const QString& path, QString* error) {
     program_code_.load(path.toStdString());
     QStringList files;
     for (const auto& f : sources_.files()) files << QString::fromStdString(f);
-    source_->set_program(path, files);
+    QHash<QString, QString> relative;
+    for (const auto& [full, given] : lines_.relative_names()) relative.insert(QString::fromStdString(full), QString::fromStdString(given));
+    source_->set_program(path, files, relative);
     variables_->load_program(path);
     show_variables();
     if (have_regs_ && lines_.find(pc_)) {
@@ -1272,7 +1275,7 @@ void debugger_panel::on_registers_ready(quint64 thread_id, opentm::tm_core::dbgp
 }
 
 void debugger_panel::show_registers(const opentm::tm_core::dbgp::ppu_registers& regs) {
-    const int rows = static_cast<int>(opentm::tm_core::dbgp::ppu_gpr_count) + 7;
+    const int rows = static_cast<int>(opentm::tm_core::dbgp::ppu_gpr_count + opentm::tm_core::dbgp::ppu_vmx_count) + 7;
     regs_view_->setRowCount(rows);
 
     auto put = [this](int row, const QString& name, quint64 value, int width) {
@@ -1315,6 +1318,25 @@ void debugger_panel::show_registers(const opentm::tm_core::dbgp::ppu_registers& 
         const auto name = QStringLiteral("r%1").arg(i);
         if (regs.has_gpr(i)) put(row, name, regs.gpr[i], 16);
         else                 missing(row, name);
+    }
+    for (std::size_t i = 0; i < dbgp::ppu_vmx_count; ++i, ++row) {
+        const auto name = QStringLiteral("v%1").arg(i);
+        if (!regs.has_vmx(i)) {
+            missing(row, name);
+            regs_view_->item(row, 1)->setToolTip(tr("The console or an older opentm_server has not sent this register"));
+            continue;
+        }
+        QStringList words, floats;
+        for (const auto half : regs.vmx[i]) {
+            for (const auto word : {static_cast<quint32>(half >> 32), static_cast<quint32>(half)}) {
+                words  << QStringLiteral("%1").arg(word, 8, 16, QLatin1Char('0'));
+                floats << QString::number(std::bit_cast<float>(word), 'g', 7);
+            }
+        }
+        regs_view_->setItem(row, 0, new QTableWidgetItem(name));
+        auto* v = new QTableWidgetItem(words.join(QLatin1Char(' ')));
+        v->setToolTip(tr("As float: %1").arg(floats.join(QStringLiteral(", "))));
+        regs_view_->setItem(row, 1, v);
     }
     regs_view_->resizeColumnToContents(0);
 }

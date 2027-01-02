@@ -164,7 +164,8 @@ void variables_panel::set_waiting() {
 
 void variables_panel::show_frame(const dbgp::ppu_registers& registers, std::optional<quint64> frame_size) {
     // the registers are often read twice for one stop
-    if (!is_new_stop_ && registers_ && registers_->thread_id == registers.thread_id && registers_->pc == registers.pc && registers_->gpr == registers.gpr && registers_->fpr == registers.fpr && registers_->gpr_mask == registers.gpr_mask) return;
+    if (!is_new_stop_ && registers_ && registers_->thread_id == registers.thread_id && registers_->pc == registers.pc && registers_->gpr == registers.gpr && registers_->fpr == registers.fpr && registers_->gpr_mask == registers.gpr_mask
+        && registers_->vmx == registers.vmx && registers_->vmx_mask == registers.vmx_mask) return;
     // the registers of the last stop are gone when the program has run in between
     const bool other_thread = thread_ && *thread_ != registers.thread_id;
     thread_ = registers.thread_id;
@@ -251,6 +252,7 @@ void variables_panel::refresh() {
         if (number >= 32 && f < dbgp::ppu_fpr_count && ((r.fpr_mask >> f) & 1u) != 0) return r.fpr[f];
         return std::nullopt;
     };
+    top.vector_value = [&r](unsigned number) { return r.has_vmx(number) ? std::optional(r.vmx[number]) : std::nullopt; };
     top.memory = [this](std::uint64_t address, unsigned size) -> std::optional<std::uint64_t> {
         std::byte bytes[8];
         const auto used = std::span(bytes).first(std::min<std::size_t>(size, 8));

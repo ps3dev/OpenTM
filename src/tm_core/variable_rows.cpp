@@ -146,6 +146,11 @@ struct maker {
                 std::copy_n(p.bytes.begin(), std::min(bytes.size(), p.bytes.size()), bytes.begin());
             } else if (p.place == where::constant) {
                 value = p.number;
+            } else if (const auto vector = p.place == where::in_register ? vector_register(p.number) : std::nullopt) {
+                const auto found = frame.vector_value ? frame.vector_value(*vector) : std::nullopt;
+                is_known = is_known && found && n == 128;   // smaller values are not kept in them
+                for (std::size_t i = 0; is_known && i < 16; ++i) bytes[i] = static_cast<std::byte>((*found)[i / 8] >> (8 * (7 - i % 8)));
+                if (!is_known && at.parts.size() == 1) out.what = state::not_available;
             } else if (p.place == where::in_register) {
                 value = frame.register_value ? frame.register_value(static_cast<unsigned>(p.number)) : std::nullopt;
                 // a float is in a register as a double
@@ -349,7 +354,7 @@ struct maker {
     text array_text(const debug_type& t, const place& p, bool hex, std::size_t done, bool inner, int depth) const {
         const auto s = shape_of(t, done);
         if (s.count == 0) return {state::known, p.address ? number_text("0x%llx", *p.address) : "{}"};
-        if (is_text(s.element) && s.dimensions.size() == 1) {
+        if (is_text(s.element) && s.dimensions.size() == 1 && !t.is_vector) {
             const auto n = std::min<std::uint64_t>(s.count, longest_text);
             const auto found = read(p, 0, n);
             if (found.what != state::known) return {found.what, {}};
@@ -358,15 +363,22 @@ struct maker {
             for (auto it = found.bytes.begin(); it != end; ++it) add_character(out, std::to_integer<unsigned char>(*it), '"');
             return {state::known, out + (end == found.bytes.end() && n < s.count ? "\"..." : "\"")};
         }
-        if (inner || s.step > largest_summary) return {state::known, "{...}"};
+        if ((inner && !t.is_vector) || s.step > largest_summary) return {state::known, "{...}"};   // a vector is short, and mostly all that a class for it has
         std::string out = "{";
         for (std::uint64_t i = 0; i < s.count; ++i) {
             if (i != 0) out += ", ";
             if (out.size() > longest_summary || (i + 1) * s.step > largest_summary) { out += "..."; break; }
-            const auto v = value_text_of_element(t, part_of(p, i * s.step, s.step), hex, done, depth);
+            const auto v = t.is_vector && is_text(s.element) ? number_of_element(s, p, i, hex) : value_text_of_element(t, part_of(p, i * s.step, s.step), hex, done, depth);
             out += v.what == state::known ? v.value : word_for(v.what);
         }
         return {state::known, out + "}"};
+    }
+
+    // vector unsigned char is for numbers, not for text
+    text number_of_element(const shape& s, const place& p, std::uint64_t i, bool hex) const {
+        const auto found = read(p, i * s.step, 1);
+        if (found.what != state::known) return {found.what, {}};
+        return {state::known, integer_text(info.type(s.element), big_endian(found.bytes), 8, hex)};
     }
 
     text value_text_of_element(const debug_type& t, const place& p, bool hex, std::size_t done, int depth) const {

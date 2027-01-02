@@ -54,7 +54,8 @@ class source_panel : public QWidget {
 public:
     explicit source_panel(QWidget* parent = nullptr);
 
-    void set_program(const QString& elf_path, const QStringList& files);
+    // relative: what the compiler was given, for files that are named after the folder it ran in
+    void set_program(const QString& elf_path, const QStringList& files, const QHash<QString, QString>& relative = {});
     void clear();
 
     bool has(const QString& file) const { return !locate(file).isEmpty(); }
@@ -91,6 +92,7 @@ private:
     source_view* view_  = nullptr;
 
     QString   elf_dir_;
+    QHash<QString, QString> relative_;
     QDateTime built_;
     QString   file_;           // as the program calls it
     QString   shown_path_;     // where it really is, empty if it was not found

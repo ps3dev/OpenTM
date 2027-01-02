@@ -539,6 +539,13 @@ void remote_session::on_event(const QString& target, const QString& name, const 
         for (int i = 0; i < fprs.size() && i < static_cast<int>(regs.fpr.size()); ++i) {
             regs.fpr[static_cast<std::size_t>(i)] = hex_value(fprs.at(i));
         }
+        const auto vmx = p.value("vmx").toArray();
+        regs.vmx_mask = static_cast<std::uint32_t>(hex_value(p.value("vmx_mask")));
+        regs.vscr     = static_cast<std::uint32_t>(hex_value(p.value("vscr")));
+        for (int i = 0; i < vmx.size() && i < static_cast<int>(regs.vmx.size()); ++i) {
+            const auto text = vmx.at(i).toString();
+            regs.vmx[static_cast<std::size_t>(i)] = {text.left(16).toULongLong(nullptr, 16), text.mid(16).toULongLong(nullptr, 16)};
+        }
         emit debug_registers_ready(regs.thread_id, regs);
     } else if (name == QLatin1String("debug_registers_written")) {
         emit debug_registers_written(hex_value(p.value("thread")), static_cast<quint32>(num(p.value("status"))));

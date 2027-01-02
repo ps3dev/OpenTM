@@ -284,11 +284,18 @@ TEST_CASE("all registers reach the client", "[rpc_server]") {
     sent.gpr[31]   = 0xd0010ca0;
     sent.fpr[1]    = 0x3ff4000000000000;   // 1.25
     sent.fpr[31]   = 0xc008000000000000;
+    sent.vmx_mask  = 0x80000003;
+    sent.vmx[1]    = {0x3f80000040000000, 0xc040000000000001};
+    sent.vmx[31]   = {0, 0xffffffffffffffff};
+    sent.vscr      = 0x10000;
     // the client knows the target a moment after it is connected
     REQUIRE(wait_for([&] { emit sessions[0]->debug_registers_ready(sent.thread_id, sent); return got.has_value(); }, 3000));
     CHECK(got->gpr == sent.gpr);
     CHECK(got->fpr == sent.fpr);
     CHECK(got->gpr_mask == sent.gpr_mask);
     CHECK(got->fpr_mask == sent.fpr_mask);
+    CHECK(got->vmx == sent.vmx);
+    CHECK(got->vmx_mask == sent.vmx_mask);
+    CHECK(got->vscr == sent.vscr);
     CHECK(got->pc == sent.pc);
 }

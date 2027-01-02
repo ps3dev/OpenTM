@@ -19,9 +19,11 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QDockWidget>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -35,6 +37,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QSettings>
+#include <QTableWidget>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -885,6 +888,89 @@ TEST_CASE("where there is no source, the debugger offers the disassembly", "[deb
 
 namespace {
 
+void write(const QString& path, const QByteArray& data) {
+    REQUIRE(QDir().mkpath(QFileInfo(path).path()));
+    QFile f(path);
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    REQUIRE(f.write(data) == data.size());
+}
+
+} // namespace
+
+TEST_CASE("sources are found where the program was compiled", "[debugger_window]") {
+    ensure_app();
+    const QTemporaryDir dir;
+    const auto sources = QDir(dir.path()).filePath(QStringLiteral("sources"));
+    const auto program = QDir(dir.path()).filePath(QStringLiteral("elsewhere/same-name.elf"));
+    for (const char* name : {"/one/part.cpp", "/two/part.cpp"}) {
+        QFile f(QStringLiteral(OPENTM_SOURCE_DIR "/tests/data/same-name") + name);
+        REQUIRE(f.open(QIODevice::ReadOnly));
+        write(sources + name, f.readAll());
+    }
+    // compiled in this folder: the name in the program keeps its length
+    QFile elf(QStringLiteral(OPENTM_SOURCE_DIR "/tests/data/same-name.elf"));
+    REQUIRE(elf.open(QIODevice::ReadOnly));
+    const auto there = QByteArray("/compiled/in/") + QByteArray(200, 'x');
+    REQUIRE(sources.toUtf8().size() <= there.size());
+    const auto data = elf.readAll().replace(there, sources.toUtf8().leftJustified(there.size(), '/'));
+    REQUIRE(data.size() == elf.size());
+    write(program, data);
+
+    debugger_window w({}, {});
+    w.show();
+    auto* panel  = w.findChild<debugger_panel*>();
+    auto* source = w.findChild<source_panel*>();
+    REQUIRE((panel && source));
+    REQUIRE(panel->load_symbols(program));
+    panel->on_threads_ready(0x1000500, {thread(0x1, 6)});
+    panel->on_thread_stopped(0x1, 0x10214, 0);
+    CHECK(source->file() == sources + "/one/part.cpp");
+    CHECK(source->view()->current_line() == 5);
+    CHECK(source->view()->toPlainText().contains("return other();"));
+    panel->on_thread_stopped(0x1, 0x10254, 0);
+    CHECK(source->file() == sources + "/two/part.cpp");
+    CHECK(source->view()->current_line() == 7);
+    CHECK(source->view()->toPlainText().contains("return 2;"));
+}
+
+TEST_CASE("sources that were moved are looked for near the program", "[debugger_window]") {
+    ensure_app();
+    const QTemporaryDir dir;
+    const auto program = QDir(dir.path()).filePath(QStringLiteral("game.elf"));
+    write(dir.path() + "/main.cpp", "beside");
+    write(dir.path() + "/source/part/draw.cpp", "below");
+    write(dir.path() + "/there/main.cpp", "where it was compiled");
+
+    source_panel panel;
+    const QString gone = QStringLiteral("/not/here/main.cpp"), deeper = QStringLiteral("/not/here/part/draw.cpp"), other = QStringLiteral("/nor/here/main.cpp");
+    panel.set_program(program, {gone, deeper}, {{gone, "main.cpp"}, {deeper, "part/draw.cpp"}});
+    REQUIRE(panel.show_line(gone, 1));
+    CHECK(panel.view()->toPlainText() == "beside");
+    REQUIRE(panel.show_line(deeper, 1));
+    CHECK(panel.view()->toPlainText() == "below");
+
+    // the folder it was compiled in goes first
+    const auto there = dir.path() + "/there/main.cpp";
+    panel.set_program(program, {there}, {{there, "main.cpp"}});
+    REQUIRE(panel.show_line(there, 1));
+    CHECK(panel.view()->toPlainText() == "where it was compiled");
+
+    // it could be either of the two
+    panel.set_program(program, {gone, other}, {{gone, "main.cpp"}, {other, "main.cpp"}});
+    CHECK_FALSE(panel.has(gone));
+    CHECK_FALSE(panel.has(other));
+
+    // given with its complete name, so there is nothing to go by
+    panel.set_program(program, {gone});
+    CHECK_FALSE(panel.has(gone));
+
+    // a program that does not say where it was compiled
+    panel.set_program(program, {"main.cpp"});
+    CHECK(panel.has("main.cpp"));
+}
+
+namespace {
+
 // the console, as far as the variables need it: one recorded place in the program
 // runs out once, without the wait
 void run_out(QTimer* timer) {
@@ -922,6 +1008,12 @@ struct stopped_program {
         panel->on_thread_stopped(thread, at->frame.pc, 0);
         send_registers(thread);
     }
+    // at the same place, after the program has run
+    void stop_again() {
+        panel->on_running_changed(true);
+        panel->on_thread_stopped(0x1, at->frame.pc, 0);
+        send_registers();
+    }
     void send_registers(quint64 thread = 0x1) {
         opentm::tm_core::dbgp::ppu_registers r;
         r.thread_id = thread;
@@ -929,6 +1021,10 @@ struct stopped_program {
         r.spr_mask = 0xffff;
         r.pc = at->frame.pc;
         for (const auto& [number, value] : at->registers) (number == 65 ? r.lr : number < 32 ? r.gpr[number] : r.fpr[number - 32]) = value;
+        for (const auto& [number, value] : at->vectors) {
+            r.vmx[number] = value;
+            r.vmx_mask |= 1u << number;
+        }
         panel->on_registers_ready(thread, r);
     }
     // like the console: what comes after a gap is not there
@@ -1396,6 +1492,54 @@ TEST_CASE("what the call stack has read is not read again for a caller", "[debug
     CHECK(p.asked.isEmpty());
     p.answer_all();
     CHECK(p.value("count") == "4");
+}
+
+TEST_CASE("vector registers are shown in the variables and in the registers", "[debugger_window][variables]") {
+    ensure_app();
+    stopped_program p("vectors-Og");
+    p.stop("leaf");
+    p.answer_all();
+    CHECK(p.value("sum") == "{1.5, 2.25, 1.5, 104.5}");
+    auto* sum = p.row("sum");
+    REQUIRE(sum);
+    sum->setExpanded(true);
+    p.answer_all();
+    CHECK(p.value("[3]", p.row("sum")) == "104.5");
+
+    auto* registers = p.w.findChild<QDockWidget*>(QStringLiteral("pane_registers"))->findChild<QTableWidget*>();
+    REQUIRE(registers);
+    const auto find = [registers](const QString& name) -> QTableWidgetItem* {
+        for (int i = 0; i < registers->rowCount(); ++i) {
+            if (registers->item(i, 0)->text() == name) return registers->item(i, 1);
+        }
+        return nullptr;
+    };
+    REQUIRE((find("v2") && find("v31") && find("r31")));
+    CHECK(find("v2")->text() == "3fc00000 40100000 3fc00000 42d10000");
+    CHECK(find("v2")->toolTip().endsWith("1.5, 2.25, 1.5, 104.5"));
+    CHECK(find("v31")->text() == "00000007 00000007 00000007 00000007");
+
+    // nothing but a vector register is different at the next stop
+    p.at->vectors[2][0] = 0x3f80000040100000;
+    p.stop_again();
+    p.answer_all();
+    CHECK(p.value("sum") == "{1, 2.25, 1.5, 104.5}");
+    CHECK(p.is_marked(p.row("sum")));
+    CHECK_FALSE(p.is_marked(p.row("b")));
+
+    // the variables of the caller, whose registers are on the stack
+    auto* stack = p.w.findChild<QDockWidget*>(QStringLiteral("pane_callstack"))->findChild<QTreeWidget*>();
+    REQUIRE(stack->topLevelItemCount() > 1);
+    stack->setCurrentItem(stack->topLevelItem(1));
+    p.answer_all();
+    CHECK(p.value("numbers") == "{1, -2, 3, 4}");
+
+    // as from a server that does not know them
+    p.at->vectors.clear();
+    p.stop_again();
+    p.answer_all();
+    CHECK(p.value("sum") == "not available");
+    CHECK(find("v2")->text() == "not available");
 }
 
 TEST_CASE("variables with the same name in two files are different ones", "[debugger_window][variables]") {

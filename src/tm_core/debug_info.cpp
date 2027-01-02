@@ -27,7 +27,7 @@ enum attribute_name : std::uint16_t {
     DW_AT_decl_line = 0x3b, DW_AT_declaration = 0x3c, DW_AT_encoding = 0x3e, DW_AT_external = 0x3f, DW_AT_frame_base = 0x40,
     DW_AT_specification = 0x47, DW_AT_type = 0x49, DW_AT_virtuality = 0x4c, DW_AT_ranges = 0x55, DW_AT_signature = 0x69, DW_AT_data_bit_offset = 0x6b,
     DW_AT_str_offsets_base = 0x72, DW_AT_addr_base = 0x73, DW_AT_rnglists_base = 0x74, DW_AT_loclists_base = 0x8c,
-    DW_AT_GNU_vector = 0x2107, DW_AT_stmt_list = 0x10, DW_AT_call_file = 0x58, DW_AT_call_line = 0x59, DW_AT_linkage_name = 0x6e,
+    DW_AT_GNU_vector = 0x2107, DW_AT_stmt_list = 0x10, DW_AT_comp_dir = 0x1b, DW_AT_call_file = 0x58, DW_AT_call_line = 0x59, DW_AT_linkage_name = 0x6e,
     DW_AT_MIPS_linkage_name = 0x2007, DW_AT_call_all_calls = 0x7a, DW_AT_call_all_source_calls = 0x7b, DW_AT_call_all_tail_calls = 0x7c,
     DW_AT_call_return_pc = 0x7d, DW_AT_call_value = 0x7e, DW_AT_call_origin = 0x7f, DW_AT_call_tail_call = 0x82,
     DW_AT_GNU_call_site_value = 0x2111, DW_AT_GNU_tail_call = 0x2115, DW_AT_GNU_all_tail_call_sites = 0x2116,
@@ -162,6 +162,18 @@ bool debug_info::parse(const elf_image& elf, std::string* error) {
         return false;
     }
     return true;
+}
+
+std::map<std::uint64_t, std::string> debug_info::compile_folders() const {
+    std::map<std::uint64_t, std::string> out;
+    for (const auto& u : units_) {
+        const auto root = read_entry(u, u.first);
+        if (!root) continue;
+        const auto* lines  = root->find(DW_AT_stmt_list);
+        const auto* folder = root->find(DW_AT_comp_dir);
+        if (lines && folder) out.try_emplace(lines->number, text(*folder, u));
+    }
+    return out;
 }
 
 const debug_info::abbreviations* debug_info::abbreviations_at(std::uint64_t offset) {

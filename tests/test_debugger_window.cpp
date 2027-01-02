@@ -1862,6 +1862,53 @@ TEST_CASE("SPU threads are shown with their registers and local store", "[debugg
     CHECK(registers->rowCount() == 0);
 }
 
+TEST_CASE("the panes of an SPU thread follow when its group stops", "[debugger_window][spu]") {
+    ensure_app();
+    stopped_program p("vectors-Og");
+    auto* d = p.panel;
+    auto* threads = p.w.findChild<QDockWidget*>(QStringLiteral("pane_threads"))->findChild<QTreeWidget*>();
+    auto* memory  = p.w.findChild<QDockWidget*>(QStringLiteral("pane_memory"));
+    REQUIRE((threads && memory));
+    auto* bytes = memory->findChild<QTreeWidget*>();
+    QList<std::pair<quint32, quint32>> stores;
+    QObject::connect(d, &debugger_panel::local_store_requested, [&](quint32 t, quint32 a, quint32) { stores << std::pair(t, a); });
+    p.stop("leaf");
+    d->on_threads_ready(0, {thread(1, 6)});
+
+    opentm::tm_core::dbgp::spu_group_info group{0x04010100, 2, 100, "pair", {{0x10100, 0x04010100, "", "worker"}}};
+    d->on_spu_groups_ready({group});
+    threads->setCurrentItem(threads->topLevelItem(1)->child(0));
+    d->on_local_store_ready(0x10100, 0, QByteArray::fromHex("1800c183"), 0);
+    stores.clear();
+
+    // what the user types meanwhile is not taken for the address
+    memory->findChild<QLineEdit*>()->setText("0x1234");
+    group.state = 7;
+    d->on_spu_groups_ready({group});
+    CHECK(stores == QList<std::pair<quint32, quint32>>{{0x10100, 0}});
+    CHECK(bytes->topLevelItemCount() == 1);   // until the answer is there
+    d->on_local_store_ready(0x10100, 0, QByteArray::fromHex("00200000"), 0);
+    CHECK(bytes->topLevelItem(0)->text(1).startsWith("00 20 00 00"));
+
+    // while it runs the bytes change all the time, and nothing is read by itself
+    stores.clear();
+    group.state = 2;
+    d->on_spu_groups_ready({group});
+    CHECK(stores.isEmpty());
+
+    // a group that the user has collapsed stays so, a new one is open
+    threads->topLevelItem(1)->setExpanded(false);
+    opentm::tm_core::dbgp::spu_group_info second{0x04010200, 2, 100, "single", {{0x10200, 0x04010200, "", ""}}};
+    d->on_spu_groups_ready({group, second});
+    CHECK_FALSE(threads->topLevelItem(1)->isExpanded());
+    CHECK(threads->topLevelItem(2)->isExpanded());
+    d->on_threads_ready(0, {thread(1, 6)});
+    CHECK_FALSE(threads->topLevelItem(1)->isExpanded());
+    threads->topLevelItem(1)->setExpanded(true);
+    d->on_spu_groups_ready({group, second});
+    CHECK(threads->topLevelItem(1)->isExpanded());
+}
+
 TEST_CASE("the thread list says that the threads run after they are continued", "[debugger_window]") {
     ensure_app();
     stopped_program p("vectors-Og");

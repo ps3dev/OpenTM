@@ -15,6 +15,7 @@
 #include <QPalette>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QToolButton>
 #include <QShortcut>
 #include <QDockWidget>
@@ -247,8 +248,7 @@ void debugger_panel::build_ui() {
     memory_of_->setToolTip(tr("Every SPU thread has a local store of 256 KB, with addresses of its own"));
     memory_of_->hide();
     connect(memory_of_, &QComboBox::activated, this, [this] {
-        memory_view_->clear();
-        store_asked_.reset();
+        clear_memory();
         if (!memory_edit_->text().trimmed().isEmpty()) go_to_memory();
     });
     memory_bar->addWidget(memory_of_);
@@ -348,6 +348,8 @@ void debugger_panel::build_ui() {
     connect(regs_view_, &QTableWidget::cellDoubleClicked, this, &debugger_panel::edit_register);
     connect(code_view_, &QTreeWidget::itemSelectionChanged, this, &debugger_panel::refresh_actions);
     connect(threads_view_, &QTreeWidget::itemSelectionChanged, this, &debugger_panel::thread_selected);
+    connect(threads_view_, &QTreeWidget::itemCollapsed, this, [this](QTreeWidgetItem* row) { closed_groups_.insert(row->data(0, role_spu_group).toUInt()); });
+    connect(threads_view_, &QTreeWidget::itemExpanded, this, [this](QTreeWidgetItem* row) { closed_groups_.remove(row->data(0, role_spu_group).toUInt()); });
 
 }
 
@@ -888,8 +890,14 @@ void debugger_panel::go_to_memory() {
     emit memory_requested(address, memory_window);
 }
 
-void debugger_panel::show_memory(quint64 address, const QByteArray& data, int digits) {
+void debugger_panel::clear_memory() {
     memory_view_->clear();
+    store_asked_.reset();
+    store_shown_.reset();
+}
+
+void debugger_panel::show_memory(quint64 address, const QByteArray& data, int digits) {
+    clear_memory();
     constexpr int per_row = 16;
     for (int offset = 0; offset < data.size(); offset += per_row) {
         const auto row = data.mid(offset, per_row);
@@ -1438,8 +1446,8 @@ void debugger_panel::show_spu_groups() {
             if (t.thread_id == spu_thread_) threads_view_->setCurrentItem(item);
             memory_of_->addItem(t.name.empty() ? tr("Local store of %1").arg(hex_short(t.thread_id)) : tr("Local store of %1 %2").arg(hex_short(t.thread_id), QString::fromStdString(t.name)), t.thread_id);
         }
-        row->setExpanded(true);
         if (spu_thread_ == 0 && spu_group_ == g.group_id) threads_view_->setCurrentItem(row);
+        row->setExpanded(!closed_groups_.contains(g.group_id));
     }
     threads_view_->setRootIsDecorated(!spu_groups_.isEmpty());
     if (!spu_groups_.isEmpty()) threads_view_->resizeColumnToContents(0);
@@ -1458,12 +1466,14 @@ void debugger_panel::on_spu_groups_ready(QList<opentm::tm_core::dbgp::spu_group_
     if (std::none_of(spu_groups_.cbegin(), spu_groups_.cend(), [this](const auto& g) { return g.group_id == spu_group_; })) spu_group_ = 0;
     show_spu_groups();
     if (spu_group_ == 0) select_ppu_row();
-    if (memory != 0 && memory_of_->currentData().toUInt() == 0) {
-        memory_view_->clear();
-        store_asked_.reset();
-    }
+    if (memory != 0 && memory_of_->currentData().toUInt() == 0) clear_memory();
     // also if it is stopped as before, because it can have run in between
     if (spu_thread_ != 0) read_spu_thread();
+    if (!store_shown_ || store_asked_) return;
+    const auto* group = spu_group_of(store_shown_->first);
+    if (!group || group->state != opentm::tm_core::dbgp::spu_group_stopped) return;
+    store_asked_ = store_shown_;
+    emit local_store_requested(store_asked_->first, store_asked_->second, memory_window);
 }
 
 // without reading anything again
@@ -1503,7 +1513,7 @@ void debugger_panel::select_spu_thread(quint32 thread_id) {
     if (const auto index = memory_of_->findData(thread_id); index > 0 && index != memory_of_->currentIndex()) {
         memory_of_->setCurrentIndex(index);
         memory_edit_->setText(QStringLiteral("0x0"));
-        memory_view_->clear();
+        clear_memory();
         go_to_memory();
     }
 }
@@ -1515,8 +1525,7 @@ void debugger_panel::leave_spu_thread() {
     if (memory_of_->currentIndex() == 0) return;
     memory_of_->setCurrentIndex(0);
     memory_edit_->clear();
-    memory_view_->clear();
-    store_asked_.reset();
+    clear_memory();
 }
 
 void debugger_panel::read_spu_thread() {
@@ -1550,13 +1559,17 @@ void debugger_panel::on_spu_registers_ready(quint32 thread_id, opentm::tm_core::
 
 void debugger_panel::on_local_store_ready(quint32 thread_id, quint32 address, QByteArray data, quint32 status) {
     if (store_asked_ != std::pair(thread_id, address)) return;   // another client has asked, or it is too late
+    const bool again = store_asked_ == store_shown_;
     store_asked_.reset();
     if (data.isEmpty()) {
-        memory_view_->clear();
+        clear_memory();
         emit log_message(tr("!! debugger: cannot read the local store of %1 at 0x%2 (status 0x%3)").arg(hex_short(thread_id)).arg(address, 0, 16).arg(status, 8, 16, QChar('0')));
         return;
     }
+    const int scrolled = again ? memory_view_->verticalScrollBar()->value() : 0;
     show_memory(address, data, 8);
+    memory_view_->verticalScrollBar()->setValue(scrolled);
+    store_shown_ = std::pair(thread_id, address);
 }
 
 void debugger_panel::edit_register(int row, int) {
@@ -1744,7 +1757,7 @@ void debugger_panel::on_session_invalidated() {
     memory_requests_.clear();
     variables_->forget();
     if (stack_view_) stack_view_->clear();
-    if (memory_view_) memory_view_->clear();
+    if (memory_view_) clear_memory();
     all_threads_.clear();
     reported_thread_ = 0;
     reported_state_  = 0xffffffffu;
@@ -1770,7 +1783,7 @@ void debugger_panel::on_session_invalidated() {
     leave_spu_thread();
     spu_group_ = 0;
     spu_groups_.clear();
-    store_asked_.reset();
+    closed_groups_.clear();
     show_spu_groups();
     refresh_actions();
 }

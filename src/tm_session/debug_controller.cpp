@@ -24,6 +24,7 @@ constexpr int kPassAloneMs = 500;
 constexpr int kSpuChangesMs = 200;
 // an answer that has not come by then is lost
 constexpr int kSpuScanMs = 3000;
+constexpr int kSpuScanTries = 3;
 // what the console puts in place of an instruction for a breakpoint
 const QByteArray kTrap = QByteArray::fromHex("7fe00008");
 
@@ -130,6 +131,7 @@ void debug_controller::forget_state() {
     attached_pid_ = 0;
     reported_events_.clear();
     spu_groups_.clear();
+    spu_begun_.clear();
     spu_resume_owed_ = false;
     spu_watched_ = false;
     spu_scan_ = {};
@@ -639,10 +641,16 @@ void debug_controller::on_spu_event(const opentm::tm_core::dbgp::stop_event& ev)
     using namespace opentm::tm_core;
     if (ev.spu_group == 0) return;
     if (ev.reason == dbgp::event_spu_group_ended) {
-        spu_groups_.removeAll(ev.spu_group);   // it can be started again, and has to be continued again then
-    } else if (!spu_groups_.contains(ev.spu_group)) {
-        spu_groups_.append(ev.spu_group);
-        if (running_ && ev.reason != dbgp::event_spu_stopped) continue_spu_group(ev.spu_group);
+        spu_groups_.removeAll(ev.spu_group);
+        spu_begun_.remove(ev.spu_group);   // another one can get the same number
+    } else {
+        if (!spu_groups_.contains(ev.spu_group)) spu_groups_.append(ev.spu_group);
+        // Each thread says that it waits at the start, but the group is only continued once: a second time
+        // could take it past a breakpoint.
+        if (ev.reason == dbgp::event_spu_at_start && !spu_begun_.contains(ev.spu_group)) {
+            spu_begun_.insert(ev.spu_group);
+            if (running_) continue_spu_group(ev.spu_group);
+        }
     }
     spu_changed();
 }
@@ -673,12 +681,26 @@ void debug_controller::refresh_spu_groups() {
         spu_changed();   // once more afterwards, as that one may have missed something
         return;
     }
+    scan_spu_groups(1);
+}
+
+void debug_controller::scan_spu_groups(int tries) {
+    using namespace opentm::tm_core;
     spu_scan_ = {};
     const auto id = next_scan_++;
     if (send_dbgp(dbgshl::cmd::get_thread_list, {}, pending{kind::spu_list, 0, 0, id}) == 0) return;
     spu_scan_.id = id;
+    spu_scan_.tries = tries;
     spu_scan_.outstanding = 1;
     spu_scan_.since.start();
+    // an answer can get lost
+    QTimer::singleShot(kSpuScanMs, this, [this, id] {
+        if (spu_scan_.id != id) return;
+        if (spu_scan_.tries < kSpuScanTries) return scan_spu_groups(spu_scan_.tries + 1);
+        emit log_message(QStringLiteral("    !! the console has not answered everything about the SPU groups"));
+        if (spu_scan_.listed) finish_spu_scan();   // better than nothing
+        else                  spu_scan_ = {};
+    });
 }
 
 void debug_controller::on_spu_scan(const opentm::tm_core::dbgp::response& r, const pending& p) {
@@ -691,6 +713,7 @@ void debug_controller::on_spu_scan(const opentm::tm_core::dbgp::response& r, con
             scan = {};
             return;
         }
+        scan.listed = true;
         for (auto group : list->spu_thread_group_ids) {
             if (send_dbgp(dbgshl::cmd::get_spu_group_info, dbgp::build_spu_group_body(group), pending{kind::spu_group, group, 0, scan.id}) != 0) ++scan.outstanding;
         }
@@ -709,8 +732,11 @@ void debug_controller::on_spu_scan(const opentm::tm_core::dbgp::response& r, con
             }
         }
     }
-    if (--scan.outstanding > 0) return;
-    const auto groups = std::exchange(scan, {}).groups;
+    if (--scan.outstanding <= 0) finish_spu_scan();
+}
+
+void debug_controller::finish_spu_scan() {
+    const auto groups = std::exchange(spu_scan_, {}).groups;
     emit spu_groups_ready(pid_, groups);
 }
 
@@ -944,8 +970,8 @@ void debug_controller::on_frame_received(opentm::tm_core::deci3_frame f) {
             if (!spu_groups_.isEmpty()) {
                 emit log_message(QStringLiteral("    -- %1 SPU thread group(s) in this process").arg(spu_groups_.size()));
             }
-            if (spu_resume_owed_ && !spu_groups_.isEmpty()) {
-                spu_resume_owed_ = false;
+            // those that come later say so themselves
+            if (std::exchange(spu_resume_owed_, false)) {
                 for (auto group : spu_groups_) continue_spu_group(group);
             }
         }

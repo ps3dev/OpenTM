@@ -164,6 +164,8 @@ private:
     // one look at all groups and their threads
     struct spu_scan {
         std::uint32_t id = 0;   // 0 = none
+        int           tries = 0;
+        bool          listed = false;   // it is known which groups there are
         int           outstanding = 0;
         QElapsedTimer since;
         QList<opentm::tm_core::dbgp::spu_group_info> groups;
@@ -172,6 +174,8 @@ private:
     void on_spu_event(const opentm::tm_core::dbgp::stop_event& ev);
     void continue_spu_group(quint32 group);
     void spu_changed();
+    void scan_spu_groups(int tries);
+    void finish_spu_scan();
     void on_spu_scan(const opentm::tm_core::dbgp::response& r, const pending& p);
     bool read_next_store_chunk(std::uint32_t id);
     void on_store_chunk(const opentm::tm_core::dbgp::response& r, const pending& p);
@@ -212,6 +216,7 @@ private:
     QList<quint64>                   halted_threads_;
     QSet<quint32>                    reported_events_;
     QList<quint32>                   spu_groups_;
+    QSet<quint32>                    spu_begun_;   // have said that they wait at their start, and have not ended since
     // a resume issued before the group list came back still owes the SPUs.,
     bool                             spu_resume_owed_ = false;
     bool                             spu_watched_ = false;   // somebody wants to know about the groups

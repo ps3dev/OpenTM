@@ -266,6 +266,7 @@ std::vector<std::byte> build_read_ppu_registers_request_body(
 
 inline constexpr std::size_t ppu_gpr_count = 32;
 inline constexpr std::size_t ppu_fpr_count = 32;
+inline constexpr std::size_t ppu_vmx_count = 32;
 // the reply repeats the selectors before the register file
 inline constexpr std::size_t ppu_registers_prologue = 8 + 28;
 // the special registers sit between the FPRs and the vector file, not at the end
@@ -279,6 +280,7 @@ inline constexpr std::uint16_t spr_lr    = 0x04u;
 inline constexpr std::uint16_t spr_ctr   = 0x08u;
 inline constexpr std::uint16_t spr_xer   = 0x10u;
 inline constexpr std::uint16_t spr_fpscr = 0x20u;
+inline constexpr std::uint16_t spr_vscr  = 0x40u;
 
 // The console only sends the registers it can deliver. A thread that waits in a
 // system call comes without r0, lr, ctr and xer, and with result 0xffffffff
@@ -288,6 +290,7 @@ struct ppu_registers {
     std::uint32_t gpr_mask = 0;
     std::uint32_t fpr_mask = 0;
     std::uint16_t spr_mask = 0;
+    std::uint32_t vmx_mask = 0;
     std::array<std::uint64_t, ppu_gpr_count> gpr{};
     std::array<std::uint64_t, ppu_fpr_count> fpr{};
     std::uint64_t pc  = 0;
@@ -296,8 +299,11 @@ struct ppu_registers {
     std::uint64_t ctr = 0;
     std::uint64_t xer = 0;
     std::uint32_t fpscr = 0;
+    std::uint32_t vscr = 0;
+    std::array<std::array<std::uint64_t, 2>, ppu_vmx_count> vmx{};   // the bytes 0 to 7 of each one, then 8 to 15
 
     constexpr bool has_gpr(std::size_t i) const noexcept { return i < ppu_gpr_count && ((gpr_mask >> i) & 1u) != 0; }
+    constexpr bool has_vmx(std::size_t i) const noexcept { return i < ppu_vmx_count && ((vmx_mask >> i) & 1u) != 0; }
     constexpr bool has_spr(std::uint16_t bit) const noexcept { return (spr_mask & bit) != 0; }
 };
 std::optional<ppu_registers> parse_ppu_registers(const response& r);

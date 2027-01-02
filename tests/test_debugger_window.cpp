@@ -37,6 +37,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QSettings>
+#include <QTableWidget>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -1007,6 +1008,12 @@ struct stopped_program {
         panel->on_thread_stopped(thread, at->frame.pc, 0);
         send_registers(thread);
     }
+    // at the same place, after the program has run
+    void stop_again() {
+        panel->on_running_changed(true);
+        panel->on_thread_stopped(0x1, at->frame.pc, 0);
+        send_registers();
+    }
     void send_registers(quint64 thread = 0x1) {
         opentm::tm_core::dbgp::ppu_registers r;
         r.thread_id = thread;
@@ -1014,6 +1021,10 @@ struct stopped_program {
         r.spr_mask = 0xffff;
         r.pc = at->frame.pc;
         for (const auto& [number, value] : at->registers) (number == 65 ? r.lr : number < 32 ? r.gpr[number] : r.fpr[number - 32]) = value;
+        for (const auto& [number, value] : at->vectors) {
+            r.vmx[number] = value;
+            r.vmx_mask |= 1u << number;
+        }
         panel->on_registers_ready(thread, r);
     }
     // like the console: what comes after a gap is not there
@@ -1448,6 +1459,54 @@ TEST_CASE("what the call stack has read is not read again for a caller", "[debug
     CHECK(p.asked.isEmpty());
     p.answer_all();
     CHECK(p.value("count") == "4");
+}
+
+TEST_CASE("vector registers are shown in the variables and in the registers", "[debugger_window][variables]") {
+    ensure_app();
+    stopped_program p("vectors-Og");
+    p.stop("leaf");
+    p.answer_all();
+    CHECK(p.value("sum") == "{1.5, 2.25, 1.5, 104.5}");
+    auto* sum = p.row("sum");
+    REQUIRE(sum);
+    sum->setExpanded(true);
+    p.answer_all();
+    CHECK(p.value("[3]", p.row("sum")) == "104.5");
+
+    auto* registers = p.w.findChild<QDockWidget*>(QStringLiteral("pane_registers"))->findChild<QTableWidget*>();
+    REQUIRE(registers);
+    const auto find = [registers](const QString& name) -> QTableWidgetItem* {
+        for (int i = 0; i < registers->rowCount(); ++i) {
+            if (registers->item(i, 0)->text() == name) return registers->item(i, 1);
+        }
+        return nullptr;
+    };
+    REQUIRE((find("v2") && find("v31") && find("r31")));
+    CHECK(find("v2")->text() == "3fc00000 40100000 3fc00000 42d10000");
+    CHECK(find("v2")->toolTip().endsWith("1.5, 2.25, 1.5, 104.5"));
+    CHECK(find("v31")->text() == "00000007 00000007 00000007 00000007");
+
+    // nothing but a vector register is different at the next stop
+    p.at->vectors[2][0] = 0x3f80000040100000;
+    p.stop_again();
+    p.answer_all();
+    CHECK(p.value("sum") == "{1, 2.25, 1.5, 104.5}");
+    CHECK(p.is_marked(p.row("sum")));
+    CHECK_FALSE(p.is_marked(p.row("b")));
+
+    // the variables of the caller, whose registers are on the stack
+    auto* stack = p.w.findChild<QDockWidget*>(QStringLiteral("pane_callstack"))->findChild<QTreeWidget*>();
+    REQUIRE(stack->topLevelItemCount() > 1);
+    stack->setCurrentItem(stack->topLevelItem(1));
+    p.answer_all();
+    CHECK(p.value("numbers") == "{1, -2, 3, 4}");
+
+    // as from a server that does not know them
+    p.at->vectors.clear();
+    p.stop_again();
+    p.answer_all();
+    CHECK(p.value("sum") == "not available");
+    CHECK(find("v2")->text() == "not available");
 }
 
 TEST_CASE("variables with the same name in two files are different ones", "[debugger_window][variables]") {

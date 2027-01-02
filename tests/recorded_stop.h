@@ -4,6 +4,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <cstdint>
 #include <fstream>
 #include <map>
@@ -15,6 +16,7 @@
 struct recorded_stop {
     opentm::tm_core::frame_state                           frame;
     std::map<unsigned, std::uint64_t>     registers;
+    std::map<unsigned, std::array<std::uint64_t, 2>> vectors;
     std::map<std::uint64_t, std::uint8_t> memory;
 
     explicit recorded_stop(const std::string& path) {
@@ -31,6 +33,10 @@ struct recorded_stop {
             } else if (what == "register") {
                 unsigned number = 0;
                 words >> number >> std::hex >> registers[number];
+            } else if (what == "vector") {
+                unsigned number = 0;
+                words >> number;
+                words >> std::hex >> vectors[number][0] >> vectors[number][1];
             } else if (what == "memory") {
                 std::uint64_t at = 0, word = 0;
                 words >> std::hex >> at;
@@ -43,6 +49,10 @@ struct recorded_stop {
             const auto it = registers.find(number);
             if (it != registers.end()) return it->second;
             return number < 64 ? std::optional<std::uint64_t>(0) : std::nullopt;   // 65 is lr
+        };
+        frame.vector_value = [this](unsigned number) -> std::optional<std::array<std::uint64_t, 2>> {
+            const auto it = vectors.find(number);
+            return it != vectors.end() ? std::optional(it->second) : std::nullopt;
         };
         frame.memory = [this](std::uint64_t address, unsigned size) { return read(address, size); };
     }

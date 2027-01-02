@@ -30,7 +30,7 @@ The Variables pane has the arguments and local variables of the function the pro
 
 The Callstack pane has up to 255 callers. Select an entry in the Callstack pane to see the variables of that function, until the program stops again. A function that the compiler has inlined has an entry of its own there. In a caller, a variable that was only in a register can be "not available", if the functions it called have not kept it. **Globals**, at the end of the Variables pane, has the global variables of the source file and is only read when it is opened.
 
-The View menu shows and hides the panes of the debugger. Registers and Disassembly are hidden at first, and Reset Layout goes back to that. Where the program stops at a place without a source file, the Source pane says so and has a button for the disassembly.
+The View menu shows and hides the panes of the debugger. Registers and Disassembly are hidden at first, and Reset Layout goes back to that. Registers also has the vector registers, v0 to v31, as four words each; the tooltip has them as floats. Where the program stops at a place without a source file, the Source pane says so and has a button for the disassembly.
 
 Step Into goes into every function whose source file is found. If you built the toolchain yourself and still have its build folder, that includes functions of the C library; Step Over runs through them.
 

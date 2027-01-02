@@ -145,3 +145,49 @@ TEST_CASE("call frames: without memory there is no caller", "[call_frames]") {
     CHECK_FALSE(chain.at(2));
     CHECK_FALSE(asked.empty());
 }
+
+TEST_CASE("vector variables in registers are shown, also those of a caller", "[frames]") {
+    const std::string numbers = "numbers={1, -2, 3, 4}", small = "small={1, 2, 3, 4, -5, -6, -7, -8}";
+    const std::string raw = "raw={65, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 255}";
+    const std::string object = "object={place = {1, 2, 3, 4.5}, speed = {0.5, 0.25, -1.5, 100}}", result = "{1.5, 2.25, 1.5, 104.5}";
+    const auto has = [](const strings& all, const std::string& one) {
+        INFO(one);
+        for (const auto& v : all) UNSCOPED_INFO(v);
+        CHECK(std::find(all.begin(), all.end(), one) != all.end());
+    };
+    for (const std::string build : {"vectors-Og", "vectors-O2"}) {
+        INFO(build);
+        calls_of leaf(build, "leaf");
+        has(leaf.values(0), "b={0.5, 0.25, -1.5, 100}");
+        has(leaf.values(0), "sum=" + result);
+        // leaf() has other values in v30 and v31, and has saved those of its caller
+        CHECK(leaf.at.vectors[31][0] == 0x0000000700000007);
+        for (const auto& v : {numbers, small, raw}) has(leaf.values(1), v);
+
+        calls_of middle(build, "middle");
+        has(middle.values(0), "result=" + result);
+
+        // what was not received is not made up
+        calls_of without(build, "leaf");
+        without.at.vectors.clear();
+        has(without.values(0), "sum=not available");
+    }
+    calls_of leaf("vectors-Og", "leaf");
+    has(leaf.values(1), object);
+}
+
+TEST_CASE("vector registers that a function has changed are not known in its caller", "[frames]") {
+    calls_of c("vectors-Og", "leaf");
+    const auto* caller = c.chain->at(1);
+    REQUIRE(caller);
+    REQUIRE(caller->vector_value);
+    CHECK_FALSE(caller->vector_value(2));
+    CHECK_FALSE(caller->vector_value(19));
+    CHECK(caller->vector_value(20) == c.at.vectors[20]);   // has to be left as it was
+    CHECK(caller->vector_value(31) != c.at.vectors[31]);
+    CHECK(vector_register(77) == 0u);
+    CHECK(vector_register(108) == 31u);
+    CHECK(vector_register(1155) == 31u);
+    CHECK_FALSE(vector_register(109));
+    CHECK_FALSE(vector_register(63));
+}

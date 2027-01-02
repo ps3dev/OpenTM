@@ -32,6 +32,8 @@ The Callstack pane has up to 255 callers. Select an entry in the Callstack pane 
 
 The View menu shows and hides the panes of the debugger. Registers and Disassembly are hidden at first, and Reset Layout goes back to that. Where the program stops at a place without a source file, the Source pane says so and has a button for the disassembly.
 
+Step Into goes into every function whose source file is found. If you built the toolchain yourself and still have its build folder, that includes functions of the C library; Step Over runs through them.
+
 The debugger can load a program or pick a running one from the command line:
 
 ```sh

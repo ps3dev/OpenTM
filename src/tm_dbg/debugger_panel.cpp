@@ -653,7 +653,9 @@ bool debugger_panel::load_symbols(const QString& path, QString* error) {
     program_code_.load(path.toStdString());
     QStringList files;
     for (const auto& f : sources_.files()) files << QString::fromStdString(f);
-    source_->set_program(path, files);
+    QHash<QString, QString> relative;
+    for (const auto& [full, given] : lines_.relative_names()) relative.insert(QString::fromStdString(full), QString::fromStdString(given));
+    source_->set_program(path, files, relative);
     variables_->load_program(path);
     show_variables();
     if (have_regs_ && lines_.find(pc_)) {

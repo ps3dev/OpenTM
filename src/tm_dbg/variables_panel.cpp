@@ -431,6 +431,7 @@ void variables_panel::fill(QTreeWidgetItem* parent, const std::vector<variable_r
         case variable_row::state::optimized_out: value = r.at_entry.empty() ? tr("optimized out") : tr("optimized out, was %1 at function entry").arg(QString::fromStdString(r.at_entry)); break;
         case variable_row::state::not_available: value = tr("not available"); break;
         case variable_row::state::not_readable:  value = tr("not readable"); break;
+        case variable_row::state::not_valid:     value = tr("not valid"); break;
         }
         const bool is_known = r.what == variable_row::state::known;
         item->setText(col_name, QString::fromStdString(r.name));

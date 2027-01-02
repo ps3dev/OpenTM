@@ -1,4 +1,5 @@
 #include "dwarf_line.h"
+#include "debug_info.h"
 #include "dwarf_reader.h"
 #include "source_lookup.h"
 
@@ -48,14 +49,22 @@ bool line_table::parse(const elf_image& elf, std::string* error) {
         if (error) *error = "this image has no .debug_line, so it was built without -g";
         rows_.clear();
         files_.clear();
+        relative_.clear();
         return false;
     }
-    return parse_section(section, error);
+    debug_info info;   // without it the names stay as they are
+    info.parse(elf);
+    return read_units(section, info.compile_folders(), error);
 }
 
 bool line_table::parse_section(std::span<const std::byte> section, std::string* error) {
+    return read_units(section, {}, error);
+}
+
+bool line_table::read_units(std::span<const std::byte> section, const std::map<std::uint64_t, std::string>& folders, std::string* error) {
     rows_.clear();
     files_.clear();
+    relative_.clear();
     if (section.empty()) {
         if (error) *error = "no .debug_line data";
         return false;
@@ -69,7 +78,8 @@ bool line_table::parse_section(std::span<const std::byte> section, std::string* 
         const auto unit_end = at + 4 + unit_length;
         if (unit_end > section.size()) break;
 
-        if (!run_unit(section.subspan(at, unit_end - at), at, error)) {
+        const auto folder = folders.find(at);
+        if (!run_unit(section.subspan(at, unit_end - at), at, folder != folders.end() ? folder->second : std::string(), error)) {
             // .
         }
         at = unit_end;
@@ -101,7 +111,7 @@ bool line_table::parse_section(std::span<const std::byte> section, std::string* 
     return true;
 }
 
-bool line_table::run_unit(std::span<const std::byte> unit, std::uint64_t start, std::string* error) {
+bool line_table::run_unit(std::span<const std::byte> unit, std::uint64_t start, const std::string& folder, std::string* error) {
     reader r{unit, 0};
     r.be32();
     const auto version = r.be16();
@@ -130,28 +140,22 @@ bool line_table::run_unit(std::span<const std::byte> unit, std::uint64_t start, 
         dirs.push_back(std::move(dir));
     }
 
-    struct file_entry { std::string name; std::uint64_t dir = 0; };
-    std::vector<file_entry> files{file_entry{}};
+    auto& names = files_[start];
+    names = {std::string()};   // they are counted from 1
+    const auto add_file = [&](const std::string& name, std::uint64_t dir) {
+        auto given = normal_path(join(dir < dirs.size() ? dirs[static_cast<std::size_t>(dir)] : std::string(), name));
+        auto full  = normal_path(join(folder, given));
+        if (full != given) relative_.try_emplace(full, std::move(given));
+        names.push_back(std::move(full));
+    };
     while (r.ok()) {
         auto name = r.cstr();
         if (name.empty()) break;
-        file_entry f;
-        f.name = std::move(name);
-        f.dir  = r.uleb();
+        const auto dir = r.uleb();
         r.uleb();   // mtime
         r.uleb();   // length
-        files.push_back(std::move(f));
+        add_file(name, dir);
     }
-
-    auto file_name = [&](std::uint64_t index) -> std::string {
-        if (index >= files.size()) return {};
-        const auto& f = files[index];
-        const auto dir = (f.dir < dirs.size()) ? dirs[f.dir] : std::string();
-        return normal_path(join(dir, f.name));
-    };
-
-    auto& names = files_[start];
-    for (std::size_t i = 0; i < files.size(); ++i) names.push_back(i == 0 ? std::string() : file_name(i));
 
     struct state {
         std::uint64_t address = 0;
@@ -163,7 +167,7 @@ bool line_table::run_unit(std::span<const std::byte> unit, std::uint64_t start, 
     state s = fresh;
     auto emit_row = [&] {
         if (s.line > 0 && s.address != 0) {
-            rows_.push_back(source_location{file_name(s.file), static_cast<std::uint32_t>(s.line), s.address, false, s.is_stmt});
+            rows_.push_back(source_location{s.file < names.size() ? names[static_cast<std::size_t>(s.file)] : std::string(), static_cast<std::uint32_t>(s.line), s.address, false, s.is_stmt});
         }
     };
 
@@ -194,12 +198,8 @@ bool line_table::run_unit(std::span<const std::byte> unit, std::uint64_t start, 
             } else if (sub == DW_LNE_set_address) {
                 s.address = (length >= 9) ? r.be64() : r.be32();
             } else if (sub == DW_LNE_define_file) {
-                file_entry f;
-                f.name = r.cstr();
-                f.dir  = r.uleb();
-                r.uleb();
-                r.uleb();
-                files.push_back(std::move(f));
+                const auto name = r.cstr();
+                add_file(name, r.uleb());
             }
             r.at = next;
             continue;

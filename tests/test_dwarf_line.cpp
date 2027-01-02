@@ -4,6 +4,7 @@
 #include <tm_core/elf_image.h>
 
 #include <cstdint>
+#include <map>
 #include <vector>
 #include <cstdio>
 #include <string>
@@ -236,4 +237,27 @@ TEST_CASE("a function that starts where another ends keeps its first line", "[dw
     CHECK(lines.find(0x10214)->line == 21);
     CHECK_FALSE(lines.find(0x10218).has_value());
     CHECK(lines.addresses_for("main.cpp", 11).empty());
+}
+
+TEST_CASE("a file that was compiled by its short name has the folder of the compiler", "[dwarf]") {
+    std::string err;
+    line_table lines;
+    INFO(err);
+    REQUIRE(lines.load(OPENTM_SOURCE_DIR "/tests/data/same-name.elf", &err));
+
+    // both were compiled as part.cpp
+    const auto folder = "/compiled/in/" + std::string(200, 'x');
+    const auto one = lines.find(0x10214), two = lines.find(0x10254);
+    REQUIRE((one && two));
+    CHECK(one->file == folder + "/one/part.cpp");
+    CHECK(one->line == 5);
+    CHECK(two->file == folder + "/two/part.cpp");
+    CHECK(two->line == 7);
+    CHECK(lines.addresses_for("/two/part.cpp", 6) == std::vector<std::uint64_t>{0x10248});
+    CHECK(lines.addresses_for("/one/part.cpp", 6) == std::vector<std::uint64_t>{0x10224});
+    CHECK(lines.relative_names() == std::map<std::string, std::string>{{one->file, "part.cpp"}, {two->file, "part.cpp"}});
+
+    // and nothing of it is left for the next program
+    REQUIRE(lines.load(OPENTM_SOURCE_DIR "/tests/data/statics.elf", &err));
+    CHECK(lines.relative_names().empty());
 }

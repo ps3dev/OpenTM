@@ -329,6 +329,7 @@ struct spu_group_info {
     std::string   name;
     std::vector<spu_thread_info> threads;   // only with their ids, until get_spu_thread_info
 };
+inline constexpr std::uint32_t spu_group_idle    = 1;   // not started yet, or all its threads have ended
 inline constexpr std::uint32_t spu_group_running = 2;
 inline constexpr std::uint32_t spu_group_stopped = 7;   // by the debugger, or waiting at its start
 std::string spu_group_state_name(std::uint32_t state);
@@ -426,7 +427,7 @@ inline constexpr std::uint32_t event_thread           = 0x20u;  // 17 byte body
 inline constexpr std::uint32_t event_spu_thread       = 0x30u;  // started; with its file name
 inline constexpr std::uint32_t event_spu_stopped      = 0x31u;  // one for each thread of the group
 inline constexpr std::uint32_t event_spu_at_start     = 0x32u;  // the same layout; waits until its group is continued
-inline constexpr std::uint32_t event_spu_group_ended  = 0x33u;
+inline constexpr std::uint32_t event_spu_group_ended  = 0x33u;  // the group is gone; not sent when only its threads have ended
 inline constexpr std::uint32_t event_unknown_40       = 0x40u;
 
 // only these carry a thread id, address and stack pointer

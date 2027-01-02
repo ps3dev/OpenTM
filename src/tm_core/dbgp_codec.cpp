@@ -484,6 +484,7 @@ std::vector<std::byte> build_spu_group_body(std::uint32_t group_id) {
 
 std::string spu_group_state_name(std::uint32_t state) {
     switch (state) {
+    case spu_group_idle:    return "not running";
     case spu_group_running: return "running";
     case spu_group_stopped: return "stopped";
     default:                return "state " + std::to_string(state);

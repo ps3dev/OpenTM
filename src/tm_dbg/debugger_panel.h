@@ -162,6 +162,7 @@ private:
     void show_registers(const opentm::tm_core::dbgp::ppu_registers& regs);
     void put_vector_register(int row, const QString& name, const std::array<std::uint64_t, 2>& value);
     void show_spu_groups();
+    void clear_memory();
     void select_spu_thread(quint32 thread_id);
     void select_ppu_row();
     void show_ppu_threads_running(bool running);
@@ -216,6 +217,8 @@ private:
     quint32 spu_thread_ = 0;     // whose registers are shown, instead of those of thread_id_
     quint32 spu_group_  = 0;     // the selected one, or that of the selected SPU thread
     std::optional<std::pair<quint32, quint32>> store_asked_;   // thread and address of what the Memory pane waits for
+    std::optional<std::pair<quint32, quint32>> store_shown_;   // and of what it has
+    QSet<quint32> closed_groups_;   // the user has collapsed them
     bool    auto_halted_ = false;
     int     halt_settle_retries_ = 0;
     quint64 reported_thread_ = 0;

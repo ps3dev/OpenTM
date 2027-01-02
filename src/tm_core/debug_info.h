@@ -146,6 +146,9 @@ public:
 
     const debug_type& type(type_id id) const;
 
+    // Where the compiler ran, which names in .debug_line can be relative to. By where the unit's part of it starts.
+    std::map<std::uint64_t, std::string> compile_folders() const;
+
 private:
     struct attribute {
         std::uint16_t              name = 0;

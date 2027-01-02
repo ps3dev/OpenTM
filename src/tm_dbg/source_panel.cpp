@@ -211,11 +211,20 @@ void source_panel::clear() {
     view_->setPlainText(tr("Load a program that was built with -g to see its sources here."));
 }
 
-void source_panel::set_program(const QString& elf_path, const QStringList& files) {
+void source_panel::set_program(const QString& elf_path, const QStringList& files, const QHash<QString, QString>& relative) {
     clear();
     const QFileInfo elf(elf_path);
     elf_dir_ = elf.absolutePath();
     built_   = elf.lastModified();
+
+    // With two main.cpp, one beside the .elf could be either, and the wrong text is worse than none.
+    QHash<QString, int> times;
+    for (const auto& f : files) ++times[relative.value(f, f)];
+    relative_.clear();
+    for (const auto& f : files) {
+        const auto given = relative.value(f);
+        if (!given.isEmpty() && times.value(given) == 1) relative_.insert(f, given);
+    }
 
     auto sorted = files;
     std::sort(sorted.begin(), sorted.end(), [](const QString& a, const QString& b) {
@@ -235,11 +244,11 @@ QString source_panel::locate(const QString& file) const {
     for (const auto& [from, to] : moved_) {
         if (file.startsWith(from)) tries << to + file.mid(from.size());
     }
-    if (QDir::isAbsolutePath(file)) {
-        tries << file;
-    } else {
-        // the program does not say where it was compiled, mostly beside the .elf or in a folder below
-        for (const char* dir : {".", "build", "source", "src"}) tries << QDir(elf_dir_).filePath(QLatin1String(dir) + QLatin1Char('/') + file);
+    if (QDir::isAbsolutePath(file)) tries << file;
+    // not where it was compiled, or the program does not say where: mostly beside the .elf or in a folder below
+    const auto given = relative_.value(file, file);
+    if (!QDir::isAbsolutePath(given)) {
+        for (const char* dir : {".", "build", "source", "src"}) tries << QDir(elf_dir_).filePath(QLatin1String(dir) + QLatin1Char('/') + given);
     }
     for (const auto& t : tries) {
         if (QFileInfo(t).isFile()) return QDir::cleanPath(t);

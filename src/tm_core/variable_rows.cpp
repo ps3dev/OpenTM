@@ -456,6 +456,7 @@ struct maker {
         t.target     = s.element;
         t.size       = s.step * count;
         t.dimensions = {count};
+        t.is_vector  = true;   // bytes are numbers, and a zero does not end them
         return t;
     }
 

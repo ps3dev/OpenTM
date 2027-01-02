@@ -20,8 +20,9 @@ struct containers {
     std::vector<variable_row> rows;
     std::uint64_t             bytes_read = 0;
 
-    containers(const std::string& build, const std::string& place) : at(OPENTM_SOURCE_DIR "/tests/data/containers-" + build + "-" + place + ".stop") {
-        REQUIRE(info.load(OPENTM_SOURCE_DIR "/tests/data/containers-" + build + ".elf"));
+    containers(const std::string& build, const std::string& place, const std::string& program = "containers")
+        : at(OPENTM_SOURCE_DIR "/tests/data/" + program + "-" + build + "-" + place + ".stop") {
+        REQUIRE(info.load(OPENTM_SOURCE_DIR "/tests/data/" + program + "-" + build + ".elf"));
         query.memory = [this](std::uint64_t address, std::span<std::byte> bytes) {
             bytes_read += bytes.size();
             for (std::size_t i = 0; i < bytes.size(); ++i) {
@@ -145,6 +146,25 @@ TEST_CASE("std types: opened, they have their elements and then their own member
         CHECK(r["numbers"].value == "size 3 {0x1, 0xfffffffe, 0x3}");
         CHECK(r["numbers"].children[1].value == "0xfffffffe");
     }
+}
+
+TEST_CASE("std types: a vector of bytes has numbers, also after a zero", "[std_types]") {
+    containers r("O0", "filled", "bytes");
+    CHECK(r["bytes"].value == "size 5 {0, 1, 2, 200, 5}");
+    CHECK(r["letters"].value == "size 5 {97, 98, 0, 99, 100}");
+    CHECK(r["small"].value == "size 3 {-1, 0, 1}");
+    CHECK(r["text"].value == "\"ab\"");   // as for char[4]
+    CHECK(r["one"].value == "{id = 7, body = size 2 {...}}");
+    r.open("filled/one");
+    CHECK(r["one"].children[1].value == "size 2 {0, 9}");
+    r.open("filled/bytes");
+    REQUIRE(r["bytes"].children.size() == 6);
+    CHECK(r["bytes"].children[3].value.starts_with("200"));
+    CHECK(r["bytes"].children[4].value.starts_with("5"));
+
+    r.query.hexadecimal.insert("filled/bytes");
+    r.make();
+    CHECK(r["bytes"].value == "size 5 {0x0, 0x1, 0x2, 0xc8, 0x5}");
 }
 
 TEST_CASE("std types: behind a pointer or a reference, and as a global variable", "[std_types]") {

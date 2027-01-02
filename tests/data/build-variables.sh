@@ -58,3 +58,5 @@ build containers-O0        -O0 -gdwarf-5
 build containers-Og        -Og -gdwarf-4
 build containers-O2        -O2 -gdwarf-5
 build containers-shared-O0 -O0 -gdwarf-4 -D_GLIBCXX_USE_CXX11_ABI=0   # with the std::string from before GCC 5
+
+build bytes-O0 -O0 -gdwarf-4

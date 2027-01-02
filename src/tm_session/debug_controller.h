@@ -167,7 +167,6 @@ private:
         int           tries = 0;
         bool          listed = false;   // it is known which groups there are
         int           outstanding = 0;
-        QElapsedTimer since;
         QList<opentm::tm_core::dbgp::spu_group_info> groups;
     };
 

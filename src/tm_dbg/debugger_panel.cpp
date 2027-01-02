@@ -541,15 +541,21 @@ void debugger_panel::show_source_at(quint64 address) {
 
 // the marks of the file that is shown, and where the program stands
 void debugger_panel::refresh_source() {
-    const auto here = stopped_ || (have_regs_ && !running_) ? lines_.find(pc_) : std::nullopt;
+    std::optional<opentm::tm_core::source_location> here;
+    if (spu_thread_ != 0) {
+        if (const auto* program = spu_program_of(spu_thread_); program && spu_pc_) here = program->lines.find(*spu_pc_);
+    } else if (stopped_ || (have_regs_ && !running_)) {
+        here = lines_.find(pc_);
+    }
     source_->set_current(here ? QString::fromStdString(here->file) : QString(), here ? static_cast<int>(here->line) : 0);
 
     const auto file = source_->file().toStdString();
     QSet<int> code, stops;
-    for (auto line : sources_.lines_with_code(file)) code.insert(static_cast<int>(line));
+    const auto* spu = spu_program_with(source_->file());
+    for (auto line : (spu ? spu->sources : sources_).lines_with_code(file)) code.insert(static_cast<int>(line));
     for (auto address : breakpoints_) {
         const auto at = lines_.find(address);
-        if (at && at->file == file) stops.insert(static_cast<int>(at->line));
+        if (!spu && at && at->file == file) stops.insert(static_cast<int>(at->line));
     }
     source_->set_marks(code, stops);
 }
@@ -557,6 +563,10 @@ void debugger_panel::refresh_source() {
 void debugger_panel::toggle_breakpoint_at_line(const QString& file, int line) {
     if (!supported_ || process_threads().isEmpty()) {
         emit log_message(tr("-- no program is loaded, so there is nothing to set a breakpoint in"));
+        return;
+    }
+    if (spu_program_with(file)) {
+        emit log_message(tr("-- breakpoints in SPU programs are not supported yet"));
         return;
     }
     QList<quint64> there;
@@ -650,6 +660,9 @@ void debugger_panel::clear_symbols() {
     symbols_ = {};
     lines_   = {};
     sources_.clear();
+    spu_programs_.clear();
+    spu_program_of_.clear();
+    spu_shown_pc_.reset();
     end_step();
     program_code_.clear();
     source_->clear();
@@ -679,12 +692,29 @@ bool debugger_panel::load_symbols(const QString& path, QString* error) {
     program_code_.load(path.toStdString());
     QStringList files;
     for (const auto& f : sources_.files()) files << QString::fromStdString(f);
+    spu_programs_ = opentm::tm_core::load_spu_programs(path.toStdString());
+    spu_program_of_.clear();
+    spu_shown_pc_.reset();
+    for (const auto& program : spu_programs_) {
+        for (const auto& f : program.sources.files()) files << QString::fromStdString(f);
+    }
+    files.removeDuplicates();
+    if (!spu_programs_.empty()) {
+        const auto with_lines = std::count_if(spu_programs_.cbegin(), spu_programs_.cend(), [](const auto& program) { return !program.lines.empty(); });
+        emit log_message(tr("-- SPU programs in it: %1, with source lines: %2").arg(spu_programs_.size()).arg(with_lines));
+    }
     QHash<QString, QString> relative;
-    for (const auto& [full, given] : lines_.relative_names()) relative.insert(QString::fromStdString(full), QString::fromStdString(given));
+    const auto add_relative = [&relative](const auto& names) {
+        for (const auto& [full, given] : names) relative.insert(QString::fromStdString(full), QString::fromStdString(given));
+    };
+    add_relative(lines_.relative_names());
+    for (const auto& program : spu_programs_) add_relative(program.lines.relative_names());
     source_->set_program(path, files, relative);
     variables_->load_program(path);
     show_variables();
-    if (have_regs_ && lines_.find(pc_)) {
+    if (spu_thread_ != 0) {
+        show_spu_source();
+    } else if (have_regs_ && lines_.find(pc_)) {
         show_source_at(pc_);
     } else if (const auto main = opentm::tm_core::functions_named(symbols_, "main"); !main.empty()) {
         show_source_at(main[0]->address);
@@ -1459,6 +1489,7 @@ void debugger_panel::show_spu_groups() {
 void debugger_panel::on_spu_groups_ready(QList<opentm::tm_core::dbgp::spu_group_info> groups) {
     const auto memory = memory_of_->currentData().toUInt();
     spu_groups_ = std::move(groups);
+    spu_program_of_.removeIf([this](auto it) { return !spu_group_of(it.key()); });
     if (spu_thread_ != 0 && !spu_group_of(spu_thread_)) {
         emit log_message(tr("-- SPU thread %1 has ended").arg(hex_short(spu_thread_)));
         leave_spu_thread();
@@ -1505,11 +1536,16 @@ void debugger_panel::toggle_spu_group() {
 void debugger_panel::select_spu_thread(quint32 thread_id) {
     if (spu_thread_ == thread_id) return;
     spu_thread_ = thread_id;
+    spu_pc_.reset();
+    spu_shown_pc_.reset();
+    spu_code_asked_.reset();   // if an answer was lost, this asks again
     regs_view_->setRowCount(0);
     if (const auto* group = spu_group_of(thread_id); group && group->state != opentm::tm_core::dbgp::spu_group_stopped) {
         emit log_message(tr("-- SPU thread %1 is not stopped. Press \"Halt SPU Group\" in the Threads pane to read its registers.").arg(hex_short(thread_id)));
     }
     read_spu_thread();
+    show_spu_source();
+    refresh_source();
     if (const auto index = memory_of_->findData(thread_id); index > 0 && index != memory_of_->currentIndex()) {
         memory_of_->setCurrentIndex(index);
         memory_edit_->setText(QStringLiteral("0x0"));
@@ -1522,6 +1558,11 @@ void debugger_panel::leave_spu_thread() {
     if (std::exchange(spu_thread_, 0) == 0) return;
     regs_view_->setRowCount(0);
     if (have_regs_) show_registers(regs_);
+    spu_pc_.reset();
+    spu_shown_pc_.reset();
+    source_->forget_no_source();
+    if (have_regs_ && pc_ != 0) show_source_at(pc_);
+    refresh_source();
     if (memory_of_->currentIndex() == 0) return;
     memory_of_->setCurrentIndex(0);
     memory_edit_->clear();
@@ -1530,8 +1571,84 @@ void debugger_panel::leave_spu_thread() {
 
 void debugger_panel::read_spu_thread() {
     const auto* group = spu_group_of(spu_thread_);
-    if (group && group->state == opentm::tm_core::dbgp::spu_group_stopped) emit spu_registers_requested(spu_thread_);
-    else                                                                   regs_view_->setRowCount(0);
+    if (group && group->state == opentm::tm_core::dbgp::spu_group_stopped) {
+        emit spu_registers_requested(spu_thread_);
+        return;
+    }
+    regs_view_->setRowCount(0);
+    spu_pc_.reset();
+    spu_shown_pc_.reset();
+    refresh_source();
+}
+
+const opentm::tm_core::spu_program* debugger_panel::spu_program_of(quint32 thread_id) const {
+    const auto it = spu_program_of_.find(thread_id);
+    return it != spu_program_of_.end() ? &spu_programs_[static_cast<std::size_t>(*it)] : nullptr;
+}
+
+// The SPU program that the lines of a file are about. A header can be in several, and in the PPU program as well.
+const opentm::tm_core::spu_program* debugger_panel::spu_program_with(const QString& file) const {
+    const auto name = file.toStdString();
+    const auto has  = [&name](const opentm::tm_core::source_index& sources) { return !sources.lines_with_code(name).empty(); };
+    if (const auto* program = spu_program_of(spu_thread_); program && has(program->sources)) return program;
+    if (has(sources_)) return nullptr;
+    const auto it = std::find_if(spu_programs_.cbegin(), spu_programs_.cend(), [&has](const auto& program) { return has(program.sources); });
+    return it != spu_programs_.cend() ? &*it : nullptr;
+}
+
+// The console does not say which program a thread runs, as most have the same name. Its code does.
+void debugger_panel::ask_for_spu_program() {
+    if (spu_code_asked_ && spu_code_asked_->first == spu_thread_) return;
+    quint32 length = 2 * memory_window;   // on_local_store_ready tells it from what the Memory pane asks for by its length
+    for (const auto& program : spu_programs_) length = std::max(length, program.code_end());
+    spu_code_asked_ = std::pair(spu_thread_, length);
+    emit local_store_requested(spu_thread_, 0, length);
+}
+
+void debugger_panel::take_spu_code(quint32 thread_id, const QByteArray& local_store) {
+    const auto* group = spu_group_of(thread_id);
+    std::string name;
+    if (group) {
+        for (const auto& t : group->threads) {
+            if (t.thread_id == thread_id) name = t.file;
+        }
+    }
+    const auto* program = opentm::tm_core::spu_program_in(spu_programs_, std::as_bytes(std::span(local_store.constData(), static_cast<std::size_t>(local_store.size()))), name);
+    if (!program) {
+        if (thread_id == spu_thread_) source_->say_no_source(tr("The program of SPU thread %1 is not in the .elf that is loaded, so there is no source for it.").arg(hex_short(thread_id)), false);
+        return;
+    }
+    spu_program_of_[thread_id] = program - spu_programs_.data();
+    if (thread_id == spu_thread_) show_spu_source();
+}
+
+void debugger_panel::show_spu_source() {
+    if (spu_thread_ == 0) return;
+    const auto* program = spu_program_of(spu_thread_);
+    if (!program) {
+        if (!spu_programs_.empty()) ask_for_spu_program();
+        return;
+    }
+    if (program->lines.empty()) {
+        source_->say_no_source(tr("The program of SPU thread %1 has no line information. Build it with -g, in PSL1GHT with 'make DEBUG=1'.").arg(hex_short(spu_thread_)), false);
+        return;
+    }
+    if (spu_pc_) {
+        refresh_source();
+        if (spu_shown_pc_ == spu_pc_) return;   // it has not moved, so leave the text where the user has it
+        spu_shown_pc_ = spu_pc_;
+        const auto at = program->lines.find(*spu_pc_);
+        if (at && source_->show_line(QString::fromStdString(at->file), static_cast<int>(at->line))) return;
+        const auto named = program->symbols.describe(*spu_pc_);
+        const auto place = named ? QStringLiteral("%1 (%2)").arg(QString::fromStdString(*named), hex_short(*spu_pc_)) : hex_short(*spu_pc_);
+        source_->say_no_source(at ? tr("The source file of %1 is not on this PC.").arg(place) : tr("There is no source for %1.").arg(place), false);
+        return;
+    }
+    // it runs, so there is no better place than this
+    const auto main = opentm::tm_core::functions_named(program->symbols, "main");
+    const auto at   = main.empty() ? std::nullopt : program->lines.find(main[0]->address);
+    if (at && spu_program_with(source_->file()) != program) source_->show_line(QString::fromStdString(at->file), static_cast<int>(at->line));
+    refresh_source();
 }
 
 void debugger_panel::on_spu_registers_ready(quint32 thread_id, opentm::tm_core::dbgp::spu_registers regs) {
@@ -1544,6 +1661,8 @@ void debugger_panel::on_spu_registers_ready(quint32 thread_id, opentm::tm_core::
     regs_view_->setRowCount(static_cast<int>(regs.gpr.size()) + 1);
     regs_view_->setItem(0, 0, new QTableWidgetItem(QStringLiteral("pc")));
     regs_view_->setItem(0, 1, new QTableWidgetItem(QStringLiteral("%1").arg(regs.pc, 8, 16, QChar('0'))));
+    spu_pc_ = regs.pc;
+    show_spu_source();
     for (std::size_t i = 0; i < regs.gpr.size(); ++i) {
         const auto row  = static_cast<int>(i) + 1;
         const auto name = QStringLiteral("r%1").arg(i);
@@ -1558,6 +1677,13 @@ void debugger_panel::on_spu_registers_ready(quint32 thread_id, opentm::tm_core::
 }
 
 void debugger_panel::on_local_store_ready(quint32 thread_id, quint32 address, QByteArray data, quint32 status) {
+    if (spu_code_asked_ && spu_code_asked_->first == thread_id && address == 0 && (data.isEmpty() || data.size() == static_cast<qsizetype>(spu_code_asked_->second))) {
+        spu_code_asked_.reset();
+        if (!data.isEmpty()) {
+            take_spu_code(thread_id, data);
+            return;
+        }
+    }
     if (store_asked_ != std::pair(thread_id, address)) return;   // another client has asked, or it is too late
     const bool again = store_asked_ == store_shown_;
     store_asked_.reset();
@@ -1783,6 +1909,8 @@ void debugger_panel::on_session_invalidated() {
     leave_spu_thread();
     spu_group_ = 0;
     spu_groups_.clear();
+    spu_program_of_.clear();
+    spu_code_asked_.reset();
     closed_groups_.clear();
     show_spu_groups();
     refresh_actions();

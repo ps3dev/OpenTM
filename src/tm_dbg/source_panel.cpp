@@ -178,10 +178,10 @@ source_panel::source_panel(QWidget* parent) : QWidget(parent) {
     why_->setTextFormat(Qt::PlainText);   // names of C++ functions have < and >
     why_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     no_source_row->addWidget(why_, 1);
-    auto* disassembly = new QPushButton(tr("Show Disassembly"), no_source_);
-    no_source_row->addWidget(disassembly);
+    disassembly_ = new QPushButton(tr("Show Disassembly"), no_source_);
+    no_source_row->addWidget(disassembly_);
     layout->addWidget(no_source_);
-    connect(disassembly, &QPushButton::clicked, this, &source_panel::disassembly_requested);
+    connect(disassembly_, &QPushButton::clicked, this, &source_panel::disassembly_requested);
 
     view_ = new source_view(this);
     layout->addWidget(view_, 1);
@@ -293,7 +293,8 @@ bool source_panel::show_line(const QString& file, int line) {
     return true;
 }
 
-void source_panel::say_no_source(const QString& why) {
+void source_panel::say_no_source(const QString& why, bool has_disassembly) {
+    disassembly_->setVisible(has_disassembly);
     why_->setText(why);
     why_->setToolTip(why);
     no_source_->show();

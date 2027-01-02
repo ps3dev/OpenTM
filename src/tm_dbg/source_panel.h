@@ -65,7 +65,7 @@ public:
     void set_current(const QString& file, int line);
     void set_marks(const QSet<int>& code_lines, const QSet<int>& breakpoint_lines);
     // Says why the place that was asked for is not here, with a button for the disassembly. The next show_line takes it away.
-    void say_no_source(const QString& why);
+    void say_no_source(const QString& why, bool has_disassembly = true);
     void forget_no_source();
     void toggle_breakpoint_at_cursor();   // as F9 in the text does
 
@@ -89,6 +89,7 @@ private:
     QPushButton* find_  = nullptr;
     QWidget*     no_source_ = nullptr;   // the row with why_ and the button
     QLabel*      why_   = nullptr;
+    QPushButton* disassembly_ = nullptr;
     source_view* view_  = nullptr;
 
     QString   elf_dir_;

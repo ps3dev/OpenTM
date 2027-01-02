@@ -6,6 +6,7 @@
 #include <tm_core/elf_symbols.h>
 #include <tm_core/dwarf_line.h>
 #include <tm_core/source_lookup.h>
+#include <tm_core/spu_programs.h>
 #include <tm_core/line_step.h>
 
 #include <QByteArray>
@@ -167,6 +168,11 @@ private:
     void show_ppu_threads_running(bool running);
     void leave_spu_thread();
     void read_spu_thread();
+    void ask_for_spu_program();
+    void take_spu_code(quint32 thread_id, const QByteArray& local_store);
+    void show_spu_source();
+    const opentm::tm_core::spu_program* spu_program_of(quint32 thread_id) const;
+    const opentm::tm_core::spu_program* spu_program_with(const QString& file) const;
     void toggle_spu_group();
     void refresh_spu_button();
     const opentm::tm_core::dbgp::spu_group_info* spu_group_of(quint32 thread_id) const;
@@ -181,6 +187,11 @@ private:
     opentm::tm_core::symbol_table     symbols_;
     opentm::tm_core::line_table       lines_;
     opentm::tm_core::source_index     sources_;
+    std::vector<opentm::tm_core::spu_program> spu_programs_;   // that are in the same file
+    QHash<quint32, qsizetype> spu_program_of_;     // the index of the one that an SPU thread runs
+    std::optional<std::pair<quint32, quint32>> spu_code_asked_;   // thread and length of what is read to find that out
+    std::optional<quint32> spu_pc_;                // of spu_thread_, while it stands
+    std::optional<quint32> spu_shown_pc_;          // what the Source pane was last sent to
     opentm::tm_core::code_image       program_code_;
     // while a step by line is on its way; it stops in between without showing that
     std::optional<opentm::tm_core::line_stepper> stepper_;

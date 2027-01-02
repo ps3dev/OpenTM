@@ -10,6 +10,7 @@
 #include <QHostAddress>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QTimer>
 
 #include <algorithm>
 #include <functional>
@@ -529,8 +530,8 @@ TEST_CASE("SPU groups are listed even if an answer is lost", "[debug][spu]") {
     b.dbg.set_process(0x1010200);
     b.ps3.spu[0x04010100] = {7, {0x00010100, 0x01010100}};
     QList<core::dbgp::spu_group_info> groups;
-    int lists = 0;
-    QObject::connect(&b.dbg, &debug_controller::spu_groups_ready, [&](quint32, const auto& now) { groups = now; ++lists; });
+    int lists = 0, left = 0;
+    QObject::connect(&b.dbg, &debug_controller::spu_groups_ready, [&](quint32, const auto& now) { groups = now; ++lists; left = b.ps3.lost; });
 
     SECTION("once") {
         b.ps3.lost = 1;
@@ -547,7 +548,16 @@ TEST_CASE("SPU groups are listed even if an answer is lost", "[debug][spu]") {
         CHECK(groups[0].name == "pair");
         REQUIRE(groups[0].threads.size() == 2);
         CHECK(groups[0].threads[1].thread_id == 0x01010100);
-        CHECK(b.ps3.lost == 1000 - 6);   // it does not go on for ever
+        CHECK(left == 1000 - 6);   // it does not go on for ever
+    }
+    SECTION("always, while there are events") {
+        b.ps3.lost = 1000;
+        b.dbg.refresh_spu_groups();
+        QTimer events;
+        QObject::connect(&events, &QTimer::timeout, [&] { b.ps3.spu_event(core::dbgp::event_spu_stopped, 0x04010100, 0x00010100); });
+        events.start(50);
+        REQUIRE(b.until([&] { return lists == 1; }, 20000));
+        CHECK(left == 1000 - 6);   // they do not start the count again
     }
 }
 

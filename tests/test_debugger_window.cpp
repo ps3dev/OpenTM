@@ -1978,3 +1978,118 @@ TEST_CASE("the thread list says that the threads run after they are continued", 
     d->on_threads_ready(0, {thread(1, 6), thread(2, 6), thread(3, 3)});
     CHECK(states() == "STOP STOP SLEEP");
 }
+
+TEST_CASE("the source of an SPU program is shown where its thread stands", "[debugger_window][spu]") {
+    ensure_app();
+    const QString dir = OPENTM_SOURCE_DIR "/tests/data/";
+    debugger_window w{{}, {}};
+    w.show();
+    auto* d = w.findChild<debugger_panel*>();
+    auto* source = w.findChild<source_panel*>();
+    auto* threads = w.findChild<QDockWidget*>(QStringLiteral("pane_threads"))->findChild<QTreeWidget*>();
+    REQUIRE((d && source && threads));
+    QStringList said;
+    QList<std::pair<quint32, quint32>> code_reads;   // thread and length, without those of the Memory pane
+    QList<quint64> breakpoints;
+    QObject::connect(d, &debugger_panel::log_message, [&](const QString& line) { said << line; });
+    QObject::connect(d, &debugger_panel::local_store_requested, [&](quint32 t, quint32 a, quint32 n) { if (a == 0 && n != 0x200) code_reads << std::pair(t, n); });
+    QObject::connect(d, &debugger_panel::breakpoint_add_requested, [&](quint64 a) { breakpoints << a; });
+
+    REQUIRE(d->load_symbols(dir + "spu-programs.elf"));
+    CHECK(said.filter("SPU programs in it: 3, with source lines: 2").size() == 1);
+
+    opentm::tm_core::symbol_table ppu;
+    REQUIRE(ppu.load((dir + "spu-programs.elf").toStdString()));
+    const auto start = opentm::tm_core::functions_named(ppu, "start");
+    REQUIRE(start.size() == 1);
+    d->on_thread_stopped(1, start[0]->address, 0);
+    CHECK(source->file() == "spu-programs.c");
+    d->on_threads_ready(0, {thread(1, 6)});
+    using group_info = opentm::tm_core::dbgp::spu_group_info;
+    group_info pair{0x100, 7, 100, "pair", {{0x10, 0x100, "first.elf", "a"}, {0x11, 0x100, "second.elf", "b"}, {0x12, 0x100, "other.elf", "c"}}};
+    d->on_spu_groups_ready({pair});
+    const auto select = [&](int child) { threads->setCurrentItem(threads->topLevelItem(1)->child(child)); };
+    const auto stands = [&](quint32 t, quint32 pc) {
+        opentm::tm_core::dbgp::spu_registers r;
+        r.thread_id = t;
+        r.has_pc    = true;
+        r.pc        = pc;
+        d->on_spu_registers_ready(t, r);
+    };
+    const auto programs = opentm::tm_core::load_spu_programs((dir + "spu-programs.elf").toStdString());
+    REQUIRE(programs.size() == 3);
+    const auto answer = [&](const opentm::tm_core::spu_program* p) {
+        REQUIRE(!code_reads.isEmpty());
+        const auto [t, length] = code_reads.takeFirst();
+        QByteArray store(static_cast<qsizetype>(length), '\0');
+        if (p) {
+            for (const auto& c : p->code) store.replace(c.address, static_cast<qsizetype>(c.bytes.size()), QByteArray(reinterpret_cast<const char*>(c.bytes.data()), static_cast<qsizetype>(c.bytes.size())));
+        }
+        d->on_local_store_ready(t, 0, store, 0);
+    };
+    auto* button = source->findChild<QPushButton*>();
+    REQUIRE(button);
+
+    select(0);
+    stands(0x10, 0x88);
+    CHECK(code_reads.size() == 1);
+    answer(&programs[0]);
+    CHECK(source->file() == "spu-first.c");
+    CHECK(source->view()->current_line() == 8);
+
+    // the same place again: nobody wants the text to jump while reading it
+    source->view()->go_to_line(1);
+    d->on_spu_groups_ready({pair});
+    stands(0x10, 0x88);
+    CHECK(source->view()->textCursor().blockNumber() == 0);
+    stands(0x10, 0xc0);
+    CHECK(source->view()->current_line() == 11);
+    CHECK(code_reads.isEmpty());   // known by now
+
+    // a line in a header
+    select(1);
+    stands(0x11, 0x94);
+    answer(&programs[1]);
+    CHECK(source->file() == "spu-shared.h");
+    CHECK(source->view()->current_line() == 2);
+    stands(0x11, 0x4000);
+    CHECK(source->view()->current_line() == 0);
+    const auto says = [&](const char* text) {
+        for (const auto* l : source->findChildren<QLabel*>()) {
+            if (l->isVisibleTo(source) && l->text().contains(QLatin1String(text))) return true;
+        }
+        return false;
+    };
+    CHECK(says("There is no source for"));
+
+    // a program that is not in the .elf
+    select(2);
+    stands(0x12, 0x80);
+    answer(nullptr);
+    CHECK(says("is not in the .elf"));
+
+    // while it runs there is no current line
+    select(0);
+    stands(0x10, 0x88);
+    CHECK(source->view()->current_line() == 8);
+    CHECK_FALSE(says("is not in the .elf"));
+    pair.state = 2;
+    d->on_spu_groups_ready({pair});
+    CHECK(source->view()->current_line() == 0);
+    CHECK(source->file() == "spu-first.c");
+
+    emit source->breakpoint_toggled("spu-first.c", 8);
+    CHECK(breakpoints.isEmpty());
+    CHECK(said.last().contains("SPU programs are not supported yet"));
+
+    // the PPU stops
+    d->on_thread_stopped(1, start[0]->address, 0);
+    CHECK(source->file() == "spu-programs.c");
+    CHECK(source->view()->current_line() == 6);
+
+    // another program: nothing of the old one is left
+    REQUIRE(d->load_symbols(dir + "vectors-Og.elf"));
+    d->on_spu_groups_ready({pair});
+    select(0);
+    CHECK(code_reads.isEmpty());
+}
